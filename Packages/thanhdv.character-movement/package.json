@@ -1,0 +1,29 @@
+{
+    "name": "thanhdv.character-movement",
+    "version": "0.0.1",
+    "displayName": "Character Movement",
+    "description": "",
+    "unity": "2022.3",
+    "keywords": [
+        "Character Movement",
+        "Character Controller",
+        "KCC"
+    ],
+    "author": {
+        "name": "ThanhDV",
+        "email": "vanthanh1998@gmail.com",
+        "url": "https://me.thanhdv.com/"
+    },
+    "dependencies": {
+        "com.unity.modules.physics": "1.0.0"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/ThanhDV143/CharacterMovement.git"
+    },
+    "changelogUrl": "",
+    "license": "MIT",
+    "publishConfig": {
+        "registry": "https://upm.thanhdv.com/"
+    }
+}

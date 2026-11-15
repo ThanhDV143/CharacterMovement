@@ -1,0 +1,14 @@
+{
+	"name": "ThanhDV.CharacterMovement",
+	"rootNamespace": "ThanhDV.CharacterMovement",
+	"references": [],
+	"includePlatforms": [],
+	"excludePlatforms": [],
+	"allowUnsafeCode": false,
+	"overrideReferences": false,
+	"precompiledReferences": [],
+	"autoReferenced": true,
+	"defineConstraints": [],
+	"versionDefines": [],
+	"noEngineReferences": false
+}
