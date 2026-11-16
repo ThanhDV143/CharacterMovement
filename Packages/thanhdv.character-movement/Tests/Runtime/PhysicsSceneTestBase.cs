@@ -31,7 +31,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
         protected BoxCollider CreateBox(Vector3 center, Vector3 size)
         {
-            GameObject go = new GameObject("Box");
+            GameObject go = new("Box");
             SceneManager.MoveGameObjectToScene(go, Scene);
             go.transform.position = center;
 

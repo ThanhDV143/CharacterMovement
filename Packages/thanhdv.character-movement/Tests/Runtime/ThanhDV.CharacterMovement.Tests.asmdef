@@ -3,7 +3,8 @@
 	"rootNamespace": "ThanhDV.CharacterMovement.Tests",
 	"references": [
 		"UnityEngine.TestRunner",
-		"UnityEditor.TestRunner"
+		"UnityEditor.TestRunner",
+		"ThanhDV.CharacterMovement"
 	],
 	"includePlatforms": [],
 	"excludePlatforms": [],
