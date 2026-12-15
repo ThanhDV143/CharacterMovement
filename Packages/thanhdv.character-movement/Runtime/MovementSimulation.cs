@@ -6,7 +6,7 @@ namespace ThanhDV.CharacterMovement
     /// <summary>The once-per-tick part of movement: decides the self velocity, then lets the motor resolve it.</summary>
     public sealed class MovementSimulation
     {
-        private const float SpeedTolerance = 1e-3f;
+        private const float SpeedTolerance = KinematicMotor.SpeedTolerance;
 
         private readonly KinematicMotor motor;
         private readonly Vector3 gravity;
@@ -141,7 +141,7 @@ namespace ThanhDV.CharacterMovement
                 float climb = Mathf.Min(GetClimbSpeed(velocity, groundNormal), GetClimbSpeed(SelfVelocity, groundNormal));
                 float gained = Mathf.Max(0f, climb - Mathf.Max(0f, GetClimbSpeed(takeoffVelocity, groundNormal)));
                 SelfVelocity = motor.ClipToPlanes(SelfVelocity + motor.Up * gained);
-                result = new MovementResult(result.ActualDisplacement, SelfVelocity, result.IntentBlocked, support, result.ResolvedSideVelocity);
+                result = new MovementResult(result.ActualDisplacement, SelfVelocity, result.IntentBlocked, support, result.Wedged, result.ResolvedSideVelocity);
             }
 
             if (phase != null)

@@ -626,6 +626,33 @@ namespace ThanhDV.CharacterMovement.Tests
             TestAssert.AreEqual(velocity * DeltaTime + carry, result.ActualDisplacement, "displacement", 1e-3f);
         }
 
+        [TestCase(0f, true)]
+        [TestCase(0.1f, false)]
+        [TestCase(0.4f, false)]
+        [TestCase(1f, false)]
+        public void Trough_ReportsWedged_OnlyWhenItsCreaseHasNoDescent(float grade, bool wedged)
+        {
+            const float angle = 60f;
+            Quaternion tilt = Quaternion.Euler(grade, 0f, 0f);
+
+            foreach (float side in new[] { -angle, angle })
+            {
+                Quaternion face = tilt * Quaternion.Euler(0f, 0f, side);
+                CreateBox(face * new Vector3(Mathf.Sign(side) * 10f, -0.5f, 0f), new(20f, 1f, 60f), face);
+            }
+
+            float gap = KinematicMotor.Skin + 0.001f;
+            float bottomCenterHeight = (Radius + gap) / Mathf.Cos(angle * Mathf.Deg2Rad);
+            Vector3 start = tilt * Vector3.up * bottomCenterHeight + Vector3.up * (Height * 0.5f - Radius);
+            KinematicMotor motor = CreateMotor(start);
+
+            MovementResult result = motor.Move(new MovementRequest { SelfVelocity = tilt * Vector3.forward * 2f }, DeltaTime);
+
+            Assert.IsNull(result.Support);
+            Assert.Greater(result.ActualDisplacement.z, 0.03f, "the capsule traveled along the crease");
+            Assert.AreEqual(wedged, result.Wedged);
+        }
+
         [TestCase(0f, 0.2f, 0f, 0f, 0.015f)]
         [TestCase(10f, -0.1f, 0.1f, 0f, 0.127f)]
         [TestCase(0f, 0.2f, -0.12f, 0.02f, -0.005f)]
@@ -652,6 +679,26 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.That(result.ActualDisplacement.y, Is.LessThan(maxRise), "unused climb");
         }
 
+        [TestCase(89f)]
+        [TestCase(89.5f)]
+        [TestCase(89.9f)]
+        public void NearlyVerticalTrough_AtSkinGap_IsWedged(float angle)
+        {
+            Vector3 start = Vector3.up * 2f;
+            Vector3 bottomSphere = start - Vector3.up * (Height * 0.5f - Radius);
+
+            foreach (float side in new[] { -angle, angle })
+            {
+                Quaternion face = Quaternion.Euler(0f, 0f, side);
+                CreateBox(bottomSphere - face * Vector3.up * (Radius + KinematicMotor.Skin + 0.5f), new(20f, 1f, 20f), face);
+            }
+
+            MovementResult result = CreateMotor(start).Move(default, DeltaTime);
+
+            Assert.IsNull(result.Support);
+            Assert.IsTrue(result.Wedged);
+        }
+
         /// <summary>PhysX finds no way out of a mesh for a capsule right on a ridge of it.</summary>
         [Test]
         public void PinchedUnderRidgeOfMesh_DoesNotEnterIt()
@@ -675,6 +722,26 @@ namespace ThanhDV.CharacterMovement.Tests
             Object.Destroy(mesh);
 
             Assert.LessOrEqual(top, Height + 2f * Gap);
+        }
+
+        [TestCase(60f)]
+        [TestCase(75f)]
+        [TestCase(85f)]
+        public void TroughAtSkinGap_IsWedged_AlsoWithoutMoving(float angle)
+        {
+            foreach (float side in new[] { -angle, angle })
+            {
+                Quaternion face = Quaternion.Euler(0f, 0f, side);
+                CreateBox(face * new Vector3(Mathf.Sign(side) * 10f, -0.5f, 0f), new(20f, 1f, 60f), face);
+            }
+
+            float normalUp = Mathf.Cos(angle * Mathf.Deg2Rad);
+            KinematicMotor motor = CreateMotor(Vector3.up * (0.5f + (Radius + KinematicMotor.Skin) / normalUp));
+
+            MovementResult result = motor.Move(default, DeltaTime);
+
+            Assert.IsNull(result.Support);
+            Assert.IsTrue(result.Wedged);
         }
 
         [TestCase(-30f, 0f)]

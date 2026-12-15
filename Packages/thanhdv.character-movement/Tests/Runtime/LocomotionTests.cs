@@ -352,6 +352,75 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.GreaterOrEqual(Vector3.Dot(simulation.SelfVelocity, ceiling), -1e-3f);
         }
 
+        // Two faces that are too steep to stand on meet in a line along z through the origin.
+        private MovementSimulation CreateAboveTrough(float leftAngle, float rightAngle, float descent)
+        {
+            Quaternion tilt = Quaternion.Euler(descent, 0f, 0f);
+
+            foreach (float angle in new[] { -leftAngle, rightAngle })
+            {
+                Quaternion rotation = tilt * Quaternion.Euler(0f, 0f, angle);
+                CreateBox(rotation * new Vector3(Mathf.Sign(angle) * 10f, -0.5f, 0f), new(20f, 1f, 60f), rotation);
+            }
+
+            return CreateSimulation(Vector3.up * 8f);
+        }
+
+        [TestCase(60f, 60f)]
+        [TestCase(85f, 85f)]
+        [TestCase(55f, 75f)]
+        [TestCase(55f, 89.9f)]
+        public void Trough_ReportsWedged_UntilPushedOut(float leftAngle, float rightAngle)
+        {
+            MovementSimulation simulation = CreateAboveTrough(leftAngle, rightAngle, 0f);
+            Run(simulation, default, 60);
+
+            foreach (Vector3 move in new[] { Vector3.zero, Vector3.right, Vector3.left, Vector3.forward })
+            {
+                for (int i = 0; i < 20; i++)
+                {
+                    MovementResult result = simulation.Simulate(DeltaTime, new MovementInput { Move = move, Jump = true }, new Vector3[2]);
+                    Assert.IsTrue(result.Wedged, $"move {move}, tick {i}");
+                    Assert.IsFalse(simulation.IsGrounded);
+                }
+            }
+
+            simulation.AddImpulse(Vector3.up * 5f);
+
+            Assert.IsFalse(simulation.Simulate(DeltaTime).Wedged, "pushed out");
+            Assert.Greater(simulation.SelfVelocity.y, 4f);
+        }
+
+        [TestCase(60f, 60f, 20f)]
+        [TestCase(60f, 60f, 5f)]
+        [TestCase(60f, 5f, 0f)]
+        public void Trough_ThatLeadsDown_OrCanBeStoodOn_IsNotWedged(float leftAngle, float rightAngle, float descent)
+        {
+            MovementSimulation simulation = CreateAboveTrough(leftAngle, rightAngle, descent);
+            Vector3 start = simulation.Position;
+
+            for (int i = 0; i < 60; i++)
+            {
+                Assert.IsFalse(simulation.Simulate(DeltaTime, new MovementInput { Move = Vector3.forward }).Wedged, $"tick {i}");
+            }
+
+            Assert.IsTrue(simulation.IsGrounded || simulation.Position.z > start.z + 0.5f);
+        }
+
+        [Test]
+        public void SlidingDownSteepSlope_IsNotWedged()
+        {
+            CreateBox(Vector3.down * 0.5f, new(60f, 1f, 20f), Quaternion.Euler(0f, 0f, 60f));
+            MovementSimulation simulation = CreateSimulation(Vector3.up * 2.5f);
+
+            for (int i = 0; i < 60; i++)
+            {
+                Assert.IsFalse(simulation.Simulate(DeltaTime, Sprint).Wedged, $"tick {i}");
+            }
+
+            Assert.Less(simulation.Position.y, 0f);
+        }
+
         [Test]
         public void KeepClimbSpeed_SwitchedOffInTheAir_FreesTheSteering()
         {

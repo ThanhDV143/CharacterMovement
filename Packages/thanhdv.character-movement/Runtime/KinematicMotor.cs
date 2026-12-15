@@ -17,12 +17,18 @@ namespace ThanhDV.CharacterMovement
         /// </summary>
         private const float ContactMargin = 5e-4f;
 
+        /// <summary>Upward speed that counts as rising. Less may be rounding error.</summary>
+        internal const float SpeedTolerance = 1e-3f;
+
         private const float GroundTolerance = 0.01f;
         private const float LedgeProbe = 0.01f;
         private const float MinMove = 1e-7f;
         private const float PlaneTolerance = 1e-5f;
         private const float MinStepProgress = 1e-4f;
         private const float ObstructionTolerance = 0.01f;
+
+        /// <summary>Slope, as a sine, from which on a trough leads down. Less may be rounding error.</summary>
+        private const float MinDescent = 1e-3f;
         private const int MaxSlideIterations = 6;
         private const int MaxDepenetrationIterations = 4;
 
@@ -135,7 +141,34 @@ namespace ThanhDV.CharacterMovement
 
             Depenetrate(Vector3.zero);
 
-            return new MovementResult(Position - start, resolvedVelocity, intentBlocked, FindSupport(out _), sideVelocity);
+            bool supported = FindGround(GroundTolerance, out Contact ground, out _);
+
+            // Not while rising: the simulation still needs the planes of this move then.
+            bool rising = Vector3.Dot(resolvedVelocity, Up) > SpeedTolerance;
+            bool wedged = !supported && !rising && !CanDescend();
+
+            return new MovementResult(Position - start, resolvedVelocity, intentBlocked, supported ? ground.Collider : null, wedged, sideVelocity);
+        }
+
+        /// <summary>Looks for a way down from here, along the surfaces that are in the way. Overwrites the known planes.</summary>
+        private bool CanDescend()
+        {
+            Vector3 direction = -Up;
+
+            for (planeCount = 0; direction.magnitude > MinDescent; direction = ClipToPlanes(-Up))
+            {
+                // Searched farther than it has to be free: the steeper a face, the longer the way down to it across the skin.
+                // This is enough for every face that is less steep than the limit below which a trough counts as level.
+                if (planeCount == planes.Length
+                    || !FindContact(Position, direction.normalized, Skin / MinDescent, out Contact contact) || contact.Distance > GroundTolerance)
+                {
+                    return true;
+                }
+
+                planes[planeCount++] = contact.Normal;
+            }
+
+            return false;
         }
 
         /// <summary>
