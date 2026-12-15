@@ -31,6 +31,7 @@ namespace ThanhDV.CharacterMovement
         private const float MinDescent = 1e-3f;
         private const int MaxSlideIterations = 6;
         private const int MaxDepenetrationIterations = 4;
+        private const int MaxAdvanceIterations = 8;
 
         private static CapsuleCollider penetrationProbe;
 
@@ -545,7 +546,7 @@ namespace ThanhDV.CharacterMovement
 
             for (int i = 0; i < count; i++)
             {
-                if (!TryGetContact(hits[i], -Up, out Contact candidate) || candidate.Distance >= nearest)
+                if (!TryGetContact(hits[i], Position, -Up, distance, out Contact candidate) || candidate.Distance >= nearest)
                 {
                     continue;
                 }
@@ -615,7 +616,7 @@ namespace ThanhDV.CharacterMovement
 
             for (int i = 0; i < count; i++)
             {
-                if (!ComputePenetration(position, overlaps[i], out Vector3 normal, out _))
+                if (!ComputePenetration(position, overlaps[i], ContactMargin, out Vector3 normal, out _))
                 {
                     continue;
                 }
@@ -640,23 +641,28 @@ namespace ThanhDV.CharacterMovement
 
             for (int i = 0; i < count; i++)
             {
-                if (TryGetContact(hits[i], direction, out Contact candidate) && candidate.Distance < contact.Distance)
+                if (TryGetContact(hits[i], position, direction, distance, out Contact candidate) && candidate.Distance < contact.Distance)
                 {
                     contact = candidate;
                 }
             }
 
-            return contact.HasPoint;
+            return contact.Collider != null;
         }
 
-        private bool TryGetContact(in RaycastHit hit, Vector3 direction, out Contact contact)
+        private bool TryGetContact(in RaycastHit hit, Vector3 position, Vector3 direction, float distance, out Contact contact)
         {
             contact = default;
 
-            // Distance zero marks a collider that the cast started inside of.
-            if (hit.distance <= 0f || IsIgnored(hit.collider))
+            if (IsIgnored(hit.collider))
             {
                 return false;
+            }
+
+            // Distance zero marks a collider that the cast started inside of.
+            if (hit.distance <= 0f)
+            {
+                return TryGetNearContact(hit.collider, position, direction, distance, out contact);
             }
 
             float approach = Mathf.Max(-Vector3.Dot(direction, hit.normal), PlaneTolerance);
@@ -666,6 +672,71 @@ namespace ThanhDV.CharacterMovement
             contact.Point = hit.point;
             contact.HasPoint = true;
             return true;
+        }
+
+        /// <summary>
+        /// Close to a box, above all to a large one, a cast may report an overlap that is not there. ComputePenetration is
+        /// exact, so a thicker capsule tells how far the surface is. Advances by that gap until it is closed.
+        /// </summary>
+        private bool TryGetNearContact(Collider other, Vector3 position, Vector3 direction, float distance, out Contact contact)
+        {
+            contact = default;
+
+            // Other shapes do not have this problem, and a thicker capsule would touch several of their faces at once.
+            if (!IsConvex(other))
+            {
+                return false;
+            }
+
+            float reach = distance + Skin;
+            float travelled = 0f;
+
+            for (int i = 0; i < MaxAdvanceIterations; i++)
+            {
+                if (!ComputePenetration(position + direction * travelled, other, reach - travelled + ContactMargin, out Vector3 normal, out float depth))
+                {
+                    return false;
+                }
+
+                // A convex shape that the capsule does not approach any more is passed for good.
+                float approach = -Vector3.Dot(direction, normal);
+
+                if (approach < PlaneTolerance)
+                {
+                    return false;
+                }
+
+                float gap = Mathf.Max(0f, -depth);
+                contact.Collider = other;
+                contact.Normal = normal;
+                contact.Distance = Mathf.Max(0f, travelled - Skin / approach);
+
+                // Where one of the round ends touches. On the side of the capsule there is no single point.
+                float upward = Vector3.Dot(normal, Up);
+                contact.Point = position + direction * travelled + (upward > 0f ? -capOffset : capOffset) - normal * (Radius + gap);
+                contact.HasPoint = Mathf.Abs(upward) > PlaneTolerance;
+
+                if (gap <= PlaneTolerance)
+                {
+                    return true;
+                }
+
+                // Never too far: the whole shape lies behind the plane through its nearest point.
+                travelled += gap / approach;
+
+                if (travelled > reach)
+                {
+                    contact = default;
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsConvex(Collider other)
+        {
+            return other is not TerrainCollider && other is not MeshCollider { convex: false };
         }
 
         private bool IsIgnored(Collider other)
@@ -709,10 +780,10 @@ namespace ThanhDV.CharacterMovement
 
                 for (int i = 0; i < count; i++)
                 {
-                    if (!ComputePenetration(Position, overlaps[i], out Vector3 normal, out float depth))
+                    if (!ComputePenetration(Position, overlaps[i], ContactMargin, out Vector3 normal, out float depth))
                     {
-                        // Inside a mesh, PhysX may find the overlap but no way out of it.
-                        isInside |= !IsIgnored(overlaps[i]);
+                        // Inside a mesh, PhysX may find the overlap but no way out of it. For a convex one the overlap is wrong.
+                        isInside |= !IsConvex(overlaps[i]) && !IsIgnored(overlaps[i]);
                         continue;
                     }
 
@@ -760,8 +831,8 @@ namespace ThanhDV.CharacterMovement
             }
         }
 
-        /// <summary>True when touching or overlapping. The depth of a touch is zero or slightly negative.</summary>
-        private bool ComputePenetration(Vector3 position, Collider other, out Vector3 normal, out float depth)
+        /// <summary>True when closer than the margin or overlapping. The depth is negative as long as there is a gap.</summary>
+        private bool ComputePenetration(Vector3 position, Collider other, float margin, out Vector3 normal, out float depth)
         {
             normal = Vector3.zero;
             depth = 0f;
@@ -772,15 +843,15 @@ namespace ThanhDV.CharacterMovement
             }
 
             CapsuleCollider probe = GetPenetrationProbe();
-            probe.radius = Radius + ContactMargin;
-            probe.height = Height + 2f * ContactMargin;
+            probe.radius = Radius + margin;
+            probe.height = Height + 2f * margin;
 
             // Always reports false for a disabled collider. Enabled only for this call, so no query can ever see it.
             probe.enabled = true;
             GetPhysicsPose(other, out Vector3 otherPosition, out Quaternion otherRotation);
             bool penetrates = Physics.ComputePenetration(probe, position, rotation, other, otherPosition, otherRotation, out normal, out depth);
             probe.enabled = false;
-            depth -= ContactMargin;
+            depth -= margin;
             return penetrates;
         }
 

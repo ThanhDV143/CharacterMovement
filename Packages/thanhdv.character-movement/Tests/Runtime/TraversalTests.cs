@@ -699,6 +699,249 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.IsTrue(result.Wedged);
         }
 
+        /// <summary>Close to the diagonal of a large box, PhysX often reports an overlap that is not there.</summary>
+        [Test]
+        public void LargeFloor_SupportsAndStopsTheCharacter_NearItsDiagonal(
+            [Values(50f, 100f, 200f, 1000f)] float size, [Values(0f, 20f)] float slope)
+        {
+            Quaternion rotation = Quaternion.Euler(slope, 2f * slope, slope);
+            Vector3 ground = rotation * Vector3.up;
+            CreateBox(-ground * 0.5f, new(size, 1f, size), rotation);
+            float standing = Height * 0.5f - Radius + (Radius + KinematicMotor.Skin) / ground.y;
+
+            for (int i = 0; i < 100; i++)
+            {
+                float x = i * 0.2f - 10f;
+                Vector3 place = rotation * new Vector3(x, 0f, x + 1e-4f * (i % 3 - 1)) + Vector3.up * standing;
+
+                Assert.IsNotNull(CreateMotor(place).Move(default, DeltaTime).Support, $"standing at {x}");
+
+                KinematicMotor falling = CreateMotor(place + Vector3.up * 0.02f);
+                MovementResult result = falling.Move(new MovementRequest { SelfVelocity = new(2f, -20f, 2f) }, DeltaTime);
+                Vector3 foot = falling.Position + Vector3.down * (Height * 0.5f - Radius);
+                Assert.IsNotNull(result.Support, $"falling at {x}");
+                Assert.Greater(Vector3.Dot(foot, ground), Radius, $"falling at {x}");
+            }
+        }
+
+        /// <summary>Floor and wall are one collider, so the distance to it is not the distance to the floor.</summary>
+        [Test]
+        public void WalkAwayFromWall_OfSameMeshAsFloor_StaysOnFloor()
+        {
+            Mesh mesh = new()
+            {
+                vertices = new Vector3[]
+                {
+                    new(0f, 0f, -5f), new(0f, 4f, -5f), new(0f, 4f, 5f), new(0f, 0f, 5f),
+                    new(0f, 0f, -5f), new(0f, 0f, 5f), new(10f, 0f, 5f), new(10f, 0f, -5f),
+                },
+                triangles = new[] { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 },
+            };
+            GameObject go = new("Corner");
+            SceneManager.MoveGameObjectToScene(go, Scene);
+            go.AddComponent<MeshCollider>().sharedMesh = mesh;
+            Physics.SyncTransforms();
+
+            KinematicMotor motor = CreateMotor(new(0.49f, Standing.y, 0f));
+
+            // The cast starts in the wall, so it finds no ground here. It must not report the corner as a slope either.
+            motor.FindSupportAfterCarry(null, DeltaTime, out Vector3 normal);
+            MovementResult result = motor.Move(new MovementRequest { SelfVelocity = new(55f, 0f, 0f) }, DeltaTime);
+            Object.Destroy(mesh);
+
+            TestAssert.AreEqual(Vector3.up, normal, "normal");
+            Assert.IsNotNull(result.Support);
+            TestAssert.AreEqual(new(1.59f, Standing.y, 0f), motor.Position, "position", Tolerance);
+        }
+
+        /// <summary>
+        /// The gap to a huge box that PhysX takes for an overlap can be larger than a small character. Says nothing about
+        /// the support: PhysX may also report such a box too near, and that delays the landing.
+        /// </summary>
+        [Test]
+        public void HugeFloor_IsNotPassedBySmallFallingCharacter_NearItsDiagonal()
+        {
+            CreateBox(new(0f, -0.05f, 0f), new(2000f, 0.1f, 2000f));
+
+            for (int i = 0; i < 320; i++)
+            {
+                float x = i % 40 * 0.5f - 9.975f;
+                float gap = 0.16f + 0.01f * (i / 40);
+                KinematicMotor motor = new(PhysicsScene, 0.15f, 0.3f, new(x, 0.15f + gap, x));
+                MovementRequest fall = new() { SelfVelocity = new(0f, -25f, 0f) };
+
+                motor.Move(fall, DeltaTime);
+                Assert.Greater(motor.Position.y, 0.15f, $"gap {gap} at {x}");
+            }
+        }
+
+        [Test]
+        public void HugeBox_SupportsCharacterOnItsEdge()
+        {
+            const float Outside = 0.4f;
+            CreateBox(new(500f, -0.5f, 0f), new(1000f, 1f, 1000f));
+            float reach = Radius + KinematicMotor.Skin;
+            float standing = Height * 0.5f - Radius + Mathf.Sqrt(reach * reach - Outside * Outside);
+
+            for (int i = 0; i < 400; i++)
+            {
+                float z = i * 0.02f - 4f;
+                KinematicMotor motor = CreateMotor(new(-Outside, standing, z));
+                Assert.IsNotNull(motor.FindSupportAfterCarry(null, DeltaTime, out Vector3 normal), $"at {z}");
+                TestAssert.AreEqual(Vector3.up, normal, $"normal at {z}", 1e-3f);
+            }
+        }
+
+        [Test]
+        public void HugeOverhang_WithHeadroomAboveSkin_DoesNotBlockWalkingUnderIt()
+        {
+            const float Size = 1000f;
+            CreateFloor();
+            // Bottom at y = 2.011: 6 mm above the standing head (y = 2.005), strictly more than Skin.
+            CreateBox(new(Size * 0.5f, 2.511f, 0f), new(Size, 1f, Size));
+
+            for (int i = 0; i < 400; i++)
+            {
+                float z = i * 0.02f - 4f;
+                KinematicMotor motor = CreateMotor(new(-0.03f, Standing.y, z));
+                MovementResult result = motor.Move(new MovementRequest
+                {
+                    SelfVelocity = new(5f, 0f, 0f),
+                    TrackedIntent = Vector3.right,
+                }, DeltaTime);
+
+                Assert.IsFalse(result.IntentBlocked, $"blocked at z={z}");
+                Assert.AreEqual(0.07f, motor.Position.x, 1e-3f, $"position at z={z}");
+                TestAssert.AreEqual(new(5f, 0f, 0f), result.ResolvedVelocity, $"velocity at z={z}", 1e-3f);
+            }
+        }
+
+        [Test]
+        public void FallingOutsideHugeBoxEdge_IsNotDeflectedSideways()
+        {
+            const float Size = 1000f;
+            CreateBox(new(Size * 0.5f, -0.5f, 0f), new(Size, 1f, Size));
+            float y = Height * 0.5f - Radius + 0.05f;
+
+            for (int i = 0; i < 400; i++)
+            {
+                float z = i * 0.02f - 4f;
+                KinematicMotor motor = CreateMotor(new(-0.502f, y, z));
+                MovementResult result = motor.Move(new MovementRequest { SelfVelocity = new(0f, -20f, 0f) }, DeltaTime);
+
+                Assert.AreEqual(-0.502f, motor.Position.x, 1e-3f, $"deflected x at z={z}");
+                TestAssert.AreEqual(new(0f, -20f, 0f), result.ResolvedVelocity, $"velocity at z={z}", 1e-3f);
+            }
+        }
+
+        [Test]
+        public void SmallCharacter_FallingOutsideHugeBoxEdge_DoesNotStopInMidAir()
+        {
+            const float Size = 2000f;
+            CreateBox(new(Size * 0.5f, -0.5f, 0f), new(Size, 1f, Size));
+
+            for (int i = 0; i < 400; i++)
+            {
+                float z = i * 0.02f - 4f;
+                KinematicMotor motor = new(PhysicsScene, 0.15f, 0.3f, new(-0.155f, 0.16f, z));
+                MovementResult result = motor.Move(new MovementRequest { SelfVelocity = new(0f, -25f, 0f) }, DeltaTime);
+
+                Assert.AreEqual(-0.155f, motor.Position.x, 1e-3f, $"x at z={z}");
+                Assert.AreEqual(-0.34f, motor.Position.y, 1e-3f, $"y at z={z}");
+                TestAssert.AreEqual(new(0f, -25f, 0f), result.ResolvedVelocity, $"velocity at z={z}", 1e-3f);
+            }
+        }
+
+        [Test]
+        public void FallingOntoHugeBoxEdge_LandsInsteadOfSlidingOff()
+        {
+            const float Size = 1000f;
+            const float Outside = 0.44f;
+            const float Gap = 0.015f;
+            CreateBox(new(Size * 0.5f, -0.5f, 0f), new(Size, 1f, Size));
+            float reach = Radius + Gap;
+            float startY = Height * 0.5f - Radius + Mathf.Sqrt(reach * reach - Outside * Outside);
+
+            for (int i = 0; i < 400; i++)
+            {
+                float z = i * 0.02f - 4f;
+                KinematicMotor motor = CreateMotor(new(-Outside, startY, z));
+                MovementResult result = motor.Move(new MovementRequest { SelfVelocity = new(0f, -5f, 0f) }, DeltaTime);
+
+                Assert.IsNotNull(result.Support, $"lost support at z={z}");
+                Assert.AreEqual(-Outside, motor.Position.x, 1e-3f, $"slid off at z={z}");
+            }
+        }
+
+        [Test]
+        public void HugeHighStep_AboveStepHeight_IsNotClimbed()
+        {
+            const float Size = 2000f;
+            CreateFloor();
+            CreateBox(new(Size * 0.5f, 0.16f, 0f), new(Size, 0.32f, Size));
+
+            for (int i = 0; i < 400; i++)
+            {
+                float z = i * 0.02f - 4f;
+                KinematicMotor motor = CreateMotor(new(-0.505f, Standing.y, z));
+                motor.Move(new MovementRequest { SelfVelocity = new(8f, 0f, 0f) }, DeltaTime);
+
+                Assert.AreEqual(Standing.y, motor.Position.y, Tolerance, $"climbed at z={z}");
+            }
+        }
+
+        [Test]
+        public void OverlappingWall_StillPushesOut_OnLargeConvexMeshFloor()
+        {
+            const float Size = 1000f;
+            float h = Size * 0.5f;
+            Mesh mesh = new()
+            {
+                vertices = new Vector3[]
+                {
+                    new(-h, -1f, -h), new(h, -1f, -h), new(h, -1f, h), new(-h, -1f, h),
+                    new(-h, 0f, -h), new(h, 0f, -h), new(h, 0f, h), new(-h, 0f, h),
+                },
+                triangles = new[]
+                {
+                    4, 7, 6, 4, 6, 5,
+                    0, 1, 2, 0, 2, 3,
+                    0, 4, 5, 0, 5, 1,
+                    2, 6, 7, 2, 7, 3,
+                    0, 3, 7, 0, 7, 4,
+                    1, 5, 6, 1, 6, 2,
+                },
+            };
+            GameObject floor = new("ConvexFloor");
+            SceneManager.MoveGameObjectToScene(floor, Scene);
+            MeshCollider mc = floor.AddComponent<MeshCollider>();
+            mc.convex = true;
+            mc.sharedMesh = mesh;
+
+            // Wall running along the diagonal x = z, overlapping every capsule on the diagonal by 0.05 m.
+            Quaternion wallRot = Quaternion.Euler(0f, 45f, 0f);
+            Vector3 pushDir = wallRot * Vector3.left;
+            CreateBox(wallRot * new Vector3(0.95f, 2f, 0f), new(1f, 10f, 40f), wallRot);
+
+            try
+            {
+                for (int i = 0; i < 200; i++)
+                {
+                    float x = i * 0.1f - 10f;
+                    Vector3 place = new(x, Standing.y, x + 1e-4f * (i % 3 - 1));
+                    KinematicMotor motor = CreateMotor(place);
+                    motor.Move(default, DeltaTime);
+
+                    float pushed = Vector3.Dot(motor.Position - place, pushDir);
+                    Assert.Greater(pushed, 0.05f, $"reverted depenetration at x={x}");
+                }
+            }
+            finally
+            {
+                Object.Destroy(mesh);
+            }
+        }
+
         /// <summary>PhysX finds no way out of a mesh for a capsule right on a ridge of it.</summary>
         [Test]
         public void PinchedUnderRidgeOfMesh_DoesNotEnterIt()
