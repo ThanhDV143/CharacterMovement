@@ -5,5 +5,18 @@ namespace ThanhDV.CharacterMovement
     public struct MovementRequest
     {
         public Vector3 SelfVelocity;
+
+        /// <summary>World-space direction whose obstruction sets <see cref="MovementResult.IntentBlocked"/>. Zero tracks nothing.</summary>
+        public Vector3 TrackedIntent;
+
+        /// <summary>
+        /// One displacement per substep, in order. Null or empty means one substep without carry.
+        /// The platform must already be at its end pose. A rise of more than about half the character's height
+        /// in one tick is not supported: the platform would then block its own rider.
+        /// </summary>
+        public Vector3[] CarryDisplacements;
+
+        /// <summary>The part of SelfVelocity that no phase writes. Resolved on its own as well, against the same surfaces.</summary>
+        internal Vector3 SideVelocity;
     }
 }

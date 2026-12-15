@@ -1,0 +1,523 @@
+using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace ThanhDV.CharacterMovement.Tests
+{
+    /// <summary>Group 2: slopes, steps and walls.</summary>
+    public class TraversalTests : PhysicsSceneTestBase
+    {
+        private const float Radius = 0.5f;
+        private const float Height = 2f;
+        private const float DeltaTime = 0.02f;
+        private const float Tolerance = 0.01f;
+        private static readonly Vector3 Standing = new(0f, 1f + KinematicMotor.Skin, 0f);
+
+        private KinematicMotor CreateMotor(Vector3 position, KinematicMotorSettings settings = null)
+        {
+            return new KinematicMotor(PhysicsScene, Radius, Height, position, settings);
+        }
+
+        private void CreateFloor()
+        {
+            CreateBox(new(0f, -0.5f, 0f), new(40f, 1f, 40f));
+        }
+
+        // Top surface passes through (startX, 0) and rises towards +x.
+        private void CreateSlope(float startX, float angle)
+        {
+            Quaternion rotation = Quaternion.Euler(0f, 0f, angle);
+            CreateBox(new Vector3(startX, 0f, 0f) + rotation * new Vector3(5f, -0.5f, 0f), new(10f, 1f, 10f), rotation);
+        }
+
+        private static bool Walk(KinematicMotor motor, Vector3 velocity, int ticks, out MovementResult last)
+        {
+            MovementRequest request = new() { SelfVelocity = velocity, TrackedIntent = velocity };
+            bool blocked = false;
+            last = default;
+
+            for (int i = 0; i < ticks; i++)
+            {
+                last = motor.Move(request, DeltaTime);
+                blocked |= last.IntentBlocked;
+            }
+
+            return blocked;
+        }
+
+        [Test]
+        public void Wall_StopsMotor_AndBlocksIntent()
+        {
+            CreateFloor();
+            CreateBox(new(2.5f, 2f, 0f), new(1f, 4f, 10f));
+            KinematicMotor motor = CreateMotor(Standing);
+
+            bool blocked = Walk(motor, new(3f, 0f, 0f), 50, out MovementResult last);
+
+            Assert.IsTrue(blocked);
+            TestAssert.AreEqual(new(1.5f, Standing.y, 0f), motor.Position, "position", Tolerance);
+            TestAssert.AreEqual(Vector3.zero, last.ResolvedVelocity, "velocity");
+        }
+
+        [Test]
+        public void FastMove_DoesNotTunnelThroughThinWall()
+        {
+            CreateBox(new(5f, 0f, 0f), new(0.01f, 10f, 10f));
+            KinematicMotor motor = CreateMotor(Vector3.zero);
+
+            motor.Move(new MovementRequest { SelfVelocity = new(1000f, 0f, 0f) }, DeltaTime);
+
+            TestAssert.AreEqual(new(4.495f, 0f, 0f), motor.Position, "position", Tolerance);
+        }
+
+        [Test]
+        public void DiagonalMove_SlidesAlongWall()
+        {
+            CreateFloor();
+            CreateBox(new(2.5f, 2f, 0f), new(1f, 4f, 30f));
+            KinematicMotor motor = CreateMotor(Standing);
+
+            Walk(motor, new(3f, 0f, 3f), 50, out MovementResult last);
+
+            TestAssert.AreEqual(new(1.5f, Standing.y, 3f), motor.Position, "position", Tolerance);
+            TestAssert.AreEqual(new(0f, 0f, 3f), last.ResolvedVelocity, "velocity");
+        }
+
+        [Test]
+        public void AcuteCorner_StopsMotor_WithoutPenetration()
+        {
+            CreateFloor();
+            CreateBox(new(3f, 2f, 1.5f), new(12f, 4f, 1f), Quaternion.Euler(0f, 30f, 0f));
+            CreateBox(new(3f, 2f, -1.5f), new(12f, 4f, 1f), Quaternion.Euler(0f, -30f, 0f));
+            KinematicMotor motor = CreateMotor(new(-1f, Standing.y, 0f));
+
+            Walk(motor, new(5f, 0f, 1f), 100, out _);
+            Vector3 settled = motor.Position;
+            Walk(motor, new(5f, 0f, 1f), 20, out _);
+
+            Assert.Greater(settled.x, -0.5f, "must advance into the corner");
+
+            TestAssert.AreEqual(settled, motor.Position, "no jitter", Tolerance);
+            AssertNoOverlap(motor.Position);
+        }
+
+        [TestCase(20f)]
+        [TestCase(45f)]
+        public void WalkableSlope_IsClimbed_WithoutBlockingIntent(float angle)
+        {
+            CreateFloor();
+            CreateSlope(1f, angle);
+            KinematicMotor motor = CreateMotor(Standing);
+
+            bool blocked = Walk(motor, new(3f, 0f, 0f), 60, out MovementResult last);
+
+            Assert.IsFalse(blocked);
+            Assert.AreEqual(3.6f, motor.Position.x, Tolerance, "horizontal distance");
+            Assert.Greater(motor.Position.y, Standing.y + 1.5f * Mathf.Tan(angle * Mathf.Deg2Rad));
+            TestAssert.AreEqual(new(3f, 0f, 0f), last.ResolvedVelocity, "velocity");
+            Assert.IsNotNull(last.Support);
+        }
+
+        [Test]
+        public void WalkableSlope_KeepsSupport_WhenDescending()
+        {
+            CreateSlope(0f, 30f);
+            KinematicMotor motor = CreateMotor(new(5f, 4.5f, 0f));
+            Walk(motor, new(0f, -5f, 0f), 20, out MovementResult landed);
+            Assert.IsNotNull(landed.Support, "setup: must land");
+
+            for (int i = 0; i < 40; i++)
+            {
+                Walk(motor, new(-3f, -0.2f, 0f), 1, out MovementResult result);
+                Assert.IsNotNull(result.Support, $"tick {i}");
+                TestAssert.AreEqual(new(-3f, 0f, 0f), result.ResolvedVelocity, "velocity");
+            }
+        }
+
+        [Test]
+        public void StandingOnWalkableSlope_DoesNotSlide()
+        {
+            CreateSlope(0f, 40f);
+            KinematicMotor motor = CreateMotor(new(4f, 5.5f, 0f));
+            Walk(motor, new(0f, -5f, 0f), 30, out _);
+            Vector3 landed = motor.Position;
+
+            Walk(motor, new(0f, -0.2f, 0f), 100, out _);
+
+            TestAssert.AreEqual(landed, motor.Position, "position", 1e-3f);
+        }
+
+        [Test]
+        public void SteepSlope_IsNotClimbed_AndBlocksIntent()
+        {
+            CreateFloor();
+            CreateSlope(1f, 65f);
+            KinematicMotor motor = CreateMotor(Standing);
+
+            bool blocked = Walk(motor, new(3f, 0f, 0f), 60, out _);
+
+            Assert.IsTrue(blocked);
+            Assert.AreEqual(Standing.y, motor.Position.y, Tolerance, "height");
+        }
+
+        [TestCase(0.1f, 3f)]
+        [TestCase(0.25f, 0.5f)]
+        [TestCase(0.25f, 3f)]
+        [TestCase(0.25f, 30f)]
+        public void LowStep_IsClimbed_WithoutBlockingIntent(float stepHeight, float speed)
+        {
+            CreateFloor();
+            CreateBox(new(11f, stepHeight * 0.5f, 0f), new(20f, stepHeight, 10f));
+            KinematicMotor motor = CreateMotor(Standing);
+
+            bool blocked = Walk(motor, new(speed, 0f, 0f), Mathf.RoundToInt(3f / (speed * DeltaTime)), out MovementResult last);
+
+            Assert.IsFalse(blocked);
+            TestAssert.AreEqual(new(3f, Standing.y + stepHeight, 0f), motor.Position, "position", Tolerance);
+            TestAssert.AreEqual(new(speed, 0f, 0f), last.ResolvedVelocity, "velocity");
+        }
+
+        [TestCase(0.35f, 3f)]
+        [TestCase(0.45f, 30f)]
+        public void HighStep_IsNotClimbed_AndBlocksIntent(float stepHeight, float speed)
+        {
+            CreateFloor();
+            CreateBox(new(11f, stepHeight * 0.5f, 0f), new(20f, stepHeight, 10f));
+            KinematicMotor motor = CreateMotor(Standing);
+
+            bool blocked = Walk(motor, new(speed, 0f, 0f), 60, out _);
+
+            Assert.IsTrue(blocked);
+            Assert.AreEqual(Standing.y, motor.Position.y, Tolerance, "height");
+        }
+
+        [Test]
+        public void LowStep_IsDescended_WithoutLosingSupport()
+        {
+            CreateFloor();
+            CreateBox(new(-10f, 0.125f, 0f), new(20f, 0.25f, 10f));
+            KinematicMotor motor = CreateMotor(new(-1f, Standing.y + 0.25f, 0f));
+
+            for (int i = 0; i < 40; i++)
+            {
+                Walk(motor, new(3f, -0.2f, 0f), 1, out MovementResult result);
+                Assert.IsNotNull(result.Support, $"tick {i}");
+            }
+
+            TestAssert.AreEqual(new(1.4f, Standing.y, 0f), motor.Position, "position", Tolerance);
+        }
+
+        [Test]
+        public void UpwardVelocity_LeavesGround_WithoutSnappingBack()
+        {
+            CreateFloor();
+            KinematicMotor motor = CreateMotor(Standing);
+
+            MovementResult result = motor.Move(new MovementRequest { SelfVelocity = new(0f, 5f, 0f) }, DeltaTime);
+
+            TestAssert.AreEqual(Standing + new Vector3(0f, 0.1f, 0f), motor.Position, "position");
+            TestAssert.AreEqual(new(0f, 5f, 0f), result.ResolvedVelocity, "velocity");
+            Assert.IsNull(result.Support);
+        }
+
+        [Test]
+        public void DownwardIntent_IsBlockedByFloor()
+        {
+            CreateFloor();
+            KinematicMotor motor = CreateMotor(new(0f, 2f, 0f));
+
+            Assert.IsTrue(Walk(motor, new(0f, -20f, 0f), 10, out _));
+        }
+
+        [Test]
+        public void OverlappingWall_IsStillSolid_AndPushesMotorOut()
+        {
+            // The wall was moved 0.1 into the resting character.
+            CreateBox(new(0.9f, 0f, 0f), new(1f, 10f, 10f));
+            KinematicMotor motor = CreateMotor(Vector3.zero);
+
+            bool blocked = Walk(motor, new(20f, 0f, 0f), 1, out MovementResult result);
+
+            Assert.IsTrue(blocked);
+            TestAssert.AreEqual(new(-0.1f, 0f, 0f), motor.Position, "position", Tolerance);
+            TestAssert.AreEqual(Vector3.zero, result.ResolvedVelocity, "velocity");
+            AssertNoOverlap(motor.Position);
+        }
+
+        [Test]
+        public void OverlappingFloor_IsLeftBeforeMovingPastItsEdge()
+        {
+            CreateBox(new(-5f, -0.5f, 0f), new(10f, 1f, 10f));
+            KinematicMotor motor = CreateMotor(new(-1f, 0.9f, 0f));
+
+            motor.Move(new MovementRequest { CarryDisplacements = new Vector3[] { new(2f, 0f, 0f) } }, DeltaTime);
+
+            TestAssert.AreEqual(new(1f, Standing.y, 0f), motor.Position, "position", 1e-3f);
+        }
+
+        [Test]
+        public void OverlappingWall_IsNotLost_AmongManyOverlaps()
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                CreateBox(new(0f, 0f, -0.55f), new(10f, 10f, 0.2f));
+            }
+
+            CreateBox(new(0.45f, 0f, 0f), new(0.1f, 10f, 10f));
+            KinematicMotor motor = CreateMotor(Vector3.zero);
+
+            motor.Move(new MovementRequest { SelfVelocity = new(2f, 0f, 0f) }, 1f);
+
+            Assert.LessOrEqual(motor.Position.x, -0.1f);
+        }
+
+        [Test]
+        public void LandingUnderSlantedCeiling_LeavesNoVelocityIntoIt()
+        {
+            CreateFloor();
+            CreateBox(new(1.166f, 2.2f, 0f), new(10f, 1f, 10f), Quaternion.Euler(0f, 0f, -60f));
+            KinematicMotor motor = CreateMotor(new(0f, 1.3f, 0f));
+
+            MovementResult result = motor.Move(new MovementRequest { SelfVelocity = new(3f, -1f, 0f) }, 1f);
+
+            Assert.IsNotNull(result.Support);
+            TestAssert.AreEqual(Vector3.zero, result.ResolvedVelocity, "velocity", 1e-3f);
+        }
+
+        [Test]
+        public void SteepSlope_IsNotSupport_WhenAnotherColliderIsFlatBehindIt()
+        {
+            Quaternion rotation = Quaternion.Euler(0f, 0f, 65f);
+            Vector3 normal = rotation * Vector3.up;
+            CreateBox(-normal * 0.5f, new(10f, 1f, 10f), rotation);
+            CreateBox(new(0.01f, 0.017f, 0f), new(0.001f, 0.004f, 0.02f));
+            KinematicMotor motor = CreateMotor(normal * Radius + Vector3.up * (0.5f + KinematicMotor.Skin / normal.y + 0.002f));
+
+            Assert.IsNull(motor.Move(new MovementRequest(), DeltaTime).Support);
+        }
+
+        [Test]
+        public void FastDescent_KeepsSupport_WhateverTheSubstepCount()
+        {
+            const float Angle = 30f * Mathf.Deg2Rad;
+            CreateSlope(0f, 30f);
+            Vector3 start = new(5f, 5f * Mathf.Tan(Angle) + 0.5f + (Radius + KinematicMotor.Skin) / Mathf.Cos(Angle), 0f);
+            KinematicMotor single = CreateMotor(start);
+            KinematicMotor split = CreateMotor(start);
+            MovementRequest request = new() { SelfVelocity = new(-30f, 0f, 0f) };
+
+            MovementResult singleResult = single.Move(request, DeltaTime);
+            request.CarryDisplacements = new Vector3[2];
+            MovementResult splitResult = split.Move(request, DeltaTime);
+
+            Assert.IsNotNull(singleResult.Support, "one substep");
+            Assert.IsNotNull(splitResult.Support, "two substeps");
+            TestAssert.AreEqual(split.Position, single.Position, "position", 1e-3f);
+        }
+
+        [Test]
+        public void FastAscent_KeepsSupport_AcrossFlushCrest()
+        {
+            Quaternion slope = Quaternion.Euler(0f, 0f, 45f);
+            CreateBox(slope * new Vector3(-5f, -0.5f, 0f), new(10f, 1f, 10f), slope);
+            BoxCollider plateau = CreateBox(new(5f, -0.5f, 0f), new(10f, 1f, 10f));
+            float startY = 0.5f + (Radius + KinematicMotor.Skin) * Mathf.Sqrt(2f) - 0.4f;
+            KinematicMotor motor = CreateMotor(new(-0.4f, startY, 0f));
+
+            MovementResult result = motor.Move(new MovementRequest { SelfVelocity = new(30f, 0f, 0f) }, DeltaTime);
+
+            Assert.AreSame(plateau, result.Support);
+            TestAssert.AreEqual(new(0.2f, Standing.y, 0f), motor.Position, "position", 1e-3f);
+        }
+
+        [Test]
+        public void SteepSlope_IsNotSupport_WhenItsOwnMeshIsFlatBehindIt()
+        {
+            float rise = Mathf.Tan(65f * Mathf.Deg2Rad);
+            Mesh mesh = new()
+            {
+                vertices = new Vector3[]
+                {
+                    new(-1f, -rise, -1f), new(-1f, -rise, 1f), new(1f, rise, 1f), new(1f, rise, -1f),
+                    new(0.0095f, 0.019f, -0.01f), new(0.0095f, 0.019f, 0.01f), new(0.012f, 0.019f, 0.01f), new(0.012f, 0.019f, -0.01f),
+                },
+                triangles = new[] { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 },
+            };
+            GameObject go = new("Slope");
+            SceneManager.MoveGameObjectToScene(go, Scene);
+            go.AddComponent<MeshCollider>().sharedMesh = mesh;
+            Physics.SyncTransforms();
+            Vector3 normal = Quaternion.Euler(0f, 0f, 65f) * Vector3.up;
+            KinematicMotor motor = CreateMotor(normal * Radius + Vector3.up * (0.5f + KinematicMotor.Skin / normal.y + 0.002f));
+
+            Collider support = motor.Move(new MovementRequest(), DeltaTime).Support;
+            Object.Destroy(mesh);
+
+            Assert.IsNull(support);
+        }
+
+        [Test]
+        public void NearParallelWallHit_DoesNotStopForwardMove()
+        {
+            CreateBox(new(1f, 0f, 0f), new(1f, 10f, 100f));
+            KinematicMotor motor = CreateMotor(new(-0.0001f, 0f, 0f));
+
+            motor.Move(new MovementRequest { SelfVelocity = new(0.00008f, 0f, 10f) }, 2f);
+
+            Assert.AreEqual(20f, motor.Position.z, 0.01f);
+        }
+
+        [Test]
+        public void Wall_IsSolid_AtTheExactPointOfContact()
+        {
+            CreateBox(new(0.55f, 0f, 0f), new(0.1f, 10f, 10f));
+
+            for (int i = -2000; i <= 2000; i++)
+            {
+                KinematicMotor motor = CreateMotor(new(i * 1e-8f, 0f, 0f));
+                motor.Move(new MovementRequest { SelfVelocity = new(100f, 0f, 0f) }, DeltaTime);
+                Assert.LessOrEqual(motor.Position.x, 1e-3f, $"start x = {i}e-8");
+            }
+        }
+
+        [Test]
+        public void OwnCollider_IsIgnored()
+        {
+            CreateFloor();
+            KinematicMotor motor = CreateMotor(Standing);
+            motor.OwnCollider = CreateBox(Standing, new(1f, 1.9f, 1f));
+
+            bool blocked = Walk(motor, new(60f, 0f, 0f), 5, out MovementResult last);
+            blocked |= Walk(motor, new(-60f, 0f, 0f), 10, out last);
+
+            Assert.IsFalse(blocked);
+            TestAssert.AreEqual(new(-6f, Standing.y, 0f), motor.Position, "position", Tolerance);
+            Assert.IsNotNull(last.Support);
+        }
+
+        [TestCase(0.001f)]
+        [TestCase(0.2f)]
+        public void LongGrazingWalk_NeverEntersWall(float approachSpeed)
+        {
+            CreateBox(new(1f, 0f, 0f), new(1f, 10f, 400f));
+            KinematicMotor motor = CreateMotor(new(-0.006f, 0f, -90f));
+
+            for (int i = 0; i < 1500; i++)
+            {
+                motor.Move(new MovementRequest { SelfVelocity = new(approachSpeed, 0f, 5f) }, DeltaTime);
+                Assert.LessOrEqual(motor.Position.x, 0f, $"tick {i}");
+            }
+
+            Assert.AreEqual(60f, motor.Position.z, 0.1f, "must not get stuck");
+        }
+
+        [Test]
+        public void SidewaysUp_ClimbsStep()
+        {
+            // The floor is the plane x = 0 and the character stands along +x.
+            CreateBox(new(-0.5f, 0f, 0f), new(1f, 40f, 40f));
+            CreateBox(new(0.125f, 11f, 0f), new(0.25f, 20f, 10f));
+            KinematicMotor motor = CreateMotor(new(Standing.y, 0f, 0f), new KinematicMotorSettings { Up = Vector3.right });
+
+            bool blocked = Walk(motor, new(0f, 3f, 0f), 50, out MovementResult last);
+
+            Assert.IsFalse(blocked);
+            TestAssert.AreEqual(new(Standing.y + 0.25f, 3f, 0f), motor.Position, "position", Tolerance);
+            Assert.IsNotNull(last.Support);
+        }
+
+        private void AssertNoOverlap(Vector3 position)
+        {
+            Vector3 offset = Vector3.up * (Height * 0.5f - Radius);
+            int count = PhysicsScene.OverlapCapsule(position - offset, position + offset, Radius, new Collider[4], Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            Assert.AreEqual(0, count, "overlap");
+        }
+
+        [Test]
+        public void FourthDepenetrationPass_KeepsTheFreePose()
+        {
+            CreateBox(new(-0.03f, 0f, 0f), new(0.10f, 10f, 10f));
+            CreateBox(new(0.5175f, 0f, 0f), new(0.025f, 10f, 10f));
+            CreateBox(new(1.0335f, 0f, 0f), new(0.013f, 10f, 10f));
+            CreateBox(new(1.544f, 0f, 0f), new(0.012f, 10f, 10f));
+            KinematicMotor motor = CreateMotor(Vector3.zero);
+
+            motor.Move(default, DeltaTime);
+
+            AssertNoOverlap(motor.Position);
+            Assert.AreEqual(2.055f, motor.Position.x, 1e-3f);
+        }
+
+        [Test]
+        public void IgnoredColliderPair_DoesNotBlockMotor()
+        {
+            BoxCollider own = CreateBox(Vector3.zero, new(1f, 2f, 1f));
+            BoxCollider wall = CreateBox(new(1.5f, 0f, 0f), new(1f, 10f, 10f));
+            own.gameObject.AddComponent<Rigidbody>().isKinematic = true;
+            Physics.IgnoreCollision(own, wall);
+            Assert.IsTrue(Physics.GetIgnoreCollision(own, wall), "setup: ignored pair");
+            KinematicMotor motor = CreateMotor(Vector3.zero);
+            motor.OwnCollider = own;
+
+            motor.Move(new MovementRequest { SelfVelocity = Vector3.right * 2f }, 1f);
+
+            Assert.AreEqual(2f, motor.Position.x, 1e-3f);
+        }
+
+        [Test]
+        public void ChildOfRotatedBody_IsPushedOutOf_WhereThePhysicsSceneHasIt()
+        {
+            BoxCollider box = CreateBox(new(2f, 0f, 0f), Vector3.one);
+            GameObject root = new("Body");
+            UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(root, Scene);
+            Rigidbody body = root.AddComponent<Rigidbody>();
+            body.isKinematic = true;
+            box.transform.SetParent(root.transform);
+            Physics.SyncTransforms();
+            body.rotation = Quaternion.Euler(0f, 90f, 0f);
+            Assert.AreEqual(2f, box.transform.position.x, 1e-3f, "setup: the transform is still behind");
+            KinematicMotor motor = CreateMotor(new(0f, 0f, -2f));
+
+            motor.Move(default, DeltaTime);
+
+            Assert.Greater(Vector3.Distance(motor.Position, new(0f, 0f, -2f)), 0.1f);
+        }
+
+        [TestCase(0f)]
+        [TestCase(-0.5f)]
+        [TestCase(-5f)]
+        public void Fall_OntoStepEdge_WhileMovingForward_StepsUp(float tilt)
+        {
+            // The top may slope down in the direction of movement.
+            Quaternion rotation = Quaternion.Euler(0f, 0f, tilt);
+            CreateBox(rotation * new Vector3(5f, -5f, 0f), new(10f, 10f, 10f), rotation);
+            KinematicMotor motor = new(PhysicsScene, 0.5f, 2f, new Vector3(-0.49f, 0.8f, 0f));
+            MovementSimulation simulation = new(motor, new Vector3(0f, -20f, 0f));
+
+            for (int i = 0; i < 15; i++)
+            {
+                simulation.Simulate(0.02f, new MovementInput { Move = Vector3.right });
+            }
+
+            Assert.IsTrue(simulation.IsGrounded);
+            Assert.Greater(simulation.Position.x, 0f);
+        }
+
+        [Test]
+        public void Fall_AlongSlightlyTiltedWall_DoesNotHangInTheAir([Values(0.01f, 0.1f, 0.3f)] float tilt)
+        {
+            CreateBox(new(0f, -0.5f, 0f), new(50f, 1f, 50f));
+            CreateBox(new(2f, 2f, 0f), new(1f, 4f, 20f), Quaternion.Euler(0f, 0f, -tilt));
+            KinematicMotorSettings settings = new() { StepHeight = 0.4f };
+            KinematicMotor motor = new(PhysicsScene, 0.3f, 1.8f, new(0.2f, 2.5f, 0f), settings);
+            MovementSimulation simulation = new(motor, Vector3.down * 20f);
+
+            for (int i = 0; i < 100; i++)
+            {
+                simulation.Simulate(0.02f, new MovementInput { Move = Vector3.right });
+            }
+
+            Assert.AreEqual(0.9f + KinematicMotor.Skin, simulation.Position.y, 1e-3f);
+        }
+    }
+}

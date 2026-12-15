@@ -1,0 +1,488 @@
+using NUnit.Framework;
+using UnityEngine;
+
+namespace ThanhDV.CharacterMovement.Tests
+{
+    public class LocomotionTests : PhysicsSceneTestBase
+    {
+        private const float DeltaTime = 0.02f;
+        private static readonly Vector3 Gravity = new(0f, -20f, 0f);
+        private static readonly Vector3 Standing = new(0f, 1f + KinematicMotor.Skin, 0f);
+        private static readonly LocomotionSettings Settings = new()
+        {
+            WalkSpeed = 4f,
+            SprintSpeed = 7f,
+            GroundAcceleration = 50f,
+            GroundDeceleration = 40f,
+            AirAcceleration = 15f,
+            AirDeceleration = 4f,
+            JumpHeight = 1.2f,
+        };
+
+        private static readonly MovementInput Sprint = new() { Move = Vector3.right, Sprint = true };
+
+        private MovementSimulation CreateSimulation(Vector3 position)
+        {
+            return new MovementSimulation(new KinematicMotor(PhysicsScene, 0.5f, 2f, position), Gravity, Settings);
+        }
+
+        private MovementSimulation CreateGrounded()
+        {
+            CreateBox(new(0f, -0.5f, 0f), new(200f, 1f, 200f));
+            MovementSimulation simulation = CreateSimulation(Standing);
+            simulation.Simulate(DeltaTime);
+            Assert.IsTrue(simulation.IsGrounded, "setup: must be grounded");
+            return simulation;
+        }
+
+        private static void Run(MovementSimulation simulation, MovementInput input, int ticks)
+        {
+            for (int i = 0; i < ticks; i++)
+            {
+                simulation.Simulate(DeltaTime, input);
+            }
+        }
+
+        [TestCase(false, 4f)]
+        [TestCase(true, 7f)]
+        public void Walk_AcceleratesToSpeed_ThenBrakesToRest(bool sprint, float speed)
+        {
+            MovementSimulation simulation = CreateGrounded();
+            MovementInput input = new() { Move = Vector3.right, Sprint = sprint };
+
+            simulation.Simulate(DeltaTime, input);
+            TestAssert.AreEqual(new(1f, 0f, 0f), simulation.SelfVelocity, "first tick: 50 * 0.02");
+
+            Run(simulation, input, 20);
+            TestAssert.AreEqual(new(speed, 0f, 0f), simulation.SelfVelocity, "full speed");
+
+            simulation.Simulate(DeltaTime);
+            TestAssert.AreEqual(new(speed - 0.8f, 0f, 0f), simulation.SelfVelocity, "braking: 40 * 0.02");
+
+            Run(simulation, default, 20);
+            TestAssert.AreEqual(Vector3.zero, simulation.SelfVelocity, "rest");
+        }
+
+        [Test]
+        public void Move_IsClamped_AndIgnoresUp()
+        {
+            MovementSimulation simulation = CreateGrounded();
+
+            Run(simulation, new MovementInput { Move = new(5f, 3f, 5f) }, 30);
+
+            Assert.AreEqual(4f, simulation.SelfVelocity.magnitude, 1e-3f);
+            Assert.AreEqual(0f, simulation.SelfVelocity.y, 1e-3f);
+        }
+
+        [TestCase(0.02f)]
+        [TestCase(0.005f)]
+        public void Jump_ReachesJumpHeight_AtAnyTickRate(float deltaTime)
+        {
+            MovementSimulation simulation = CreateGrounded();
+            float highest = 0f;
+            simulation.Simulate(deltaTime, new MovementInput { Jump = true });
+
+            for (float time = 0f; time < 1.5f; time += deltaTime)
+            {
+                highest = Mathf.Max(highest, simulation.Position.y - Standing.y);
+                simulation.Simulate(deltaTime);
+            }
+
+            Assert.AreEqual(1.2f, highest, 0.01f);
+            Assert.IsTrue(simulation.IsGrounded, "must land");
+        }
+
+        [Test]
+        public void Jump_InAir_DoesNothing()
+        {
+            MovementSimulation simulation = CreateGrounded();
+            MovementInput jump = new() { Jump = true };
+
+            simulation.Simulate(DeltaTime, jump);
+            float speed = simulation.SelfVelocity.y;
+            simulation.Simulate(DeltaTime, jump);
+
+            Assert.AreEqual(speed - 20f * DeltaTime, simulation.SelfVelocity.y, 1e-3f);
+        }
+
+        [Test]
+        public void AirControl_IsWeakerThanGroundControl()
+        {
+            MovementSimulation simulation = CreateSimulation(new(0f, 100f, 0f));
+
+            simulation.Simulate(DeltaTime, new MovementInput { Move = Vector3.right });
+
+            Assert.AreEqual(15f * DeltaTime, simulation.SelfVelocity.x, 1e-4f);
+        }
+
+        [Test]
+        public void Locomotion_IsSuspended_DuringPhase()
+        {
+            MovementSimulation simulation = CreateGrounded();
+            simulation.BeginPhase(new VelocityPhase(Vector3.right, 10f, GravityMode.Apply, false));
+            simulation.AddImpulse(new(0f, 0f, 3f));
+
+            Run(simulation, new MovementInput { Move = Vector3.left, Jump = true }, 5);
+
+            TestAssert.AreEqual(new(10f, 0f, 3f), simulation.SelfVelocity, "velocity");
+        }
+
+        [Test]
+        public void Teleport_DropsMotion()
+        {
+            MovementSimulation simulation = CreateGrounded();
+            Run(simulation, new MovementInput { Move = Vector3.right }, 10);
+            simulation.AddImpulse(Vector3.up * 5f);
+
+            simulation.Teleport(new(50f, 30f, 0f));
+
+            TestAssert.AreEqual(new(50f, 30f, 0f), simulation.Position, "position");
+            Assert.IsFalse(simulation.IsGrounded);
+            simulation.Simulate(DeltaTime);
+            TestAssert.AreEqual(Gravity * DeltaTime, simulation.SelfVelocity, "velocity");
+        }
+
+        [Test]
+        public void UphillSprintJump_SeparatesFromTheSlope()
+        {
+            Quaternion rotation = Quaternion.Euler(0f, 0f, 45f);
+            Vector3 normal = rotation * Vector3.up;
+            CreateBox(-normal * 0.5f, new(100f, 1f, 100f), rotation);
+            MovementSimulation simulation = CreateSimulation(
+                new(0f, 0.5f + (0.5f + KinematicMotor.Skin) / normal.y, 0f));
+            MovementInput sprint = new() { Move = Vector3.right, Sprint = true };
+            simulation.Simulate(DeltaTime);
+            Run(simulation, sprint, 10);
+            Assert.IsTrue(simulation.IsGrounded);
+            Vector3 start = simulation.Position;
+
+            sprint.Jump = true;
+            MovementResult result = simulation.Simulate(DeltaTime, sprint);
+
+            Assert.Greater(Vector3.Dot(simulation.Position - start, normal), 0.02f);
+            Assert.IsNull(result.Support);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Jump_UsesSupportAtTickStart(bool removeFloorAfterSampling)
+        {
+            BoxCollider floor = CreateBox(new(0f, -0.5f, 0f), new(20f, 1f, 20f));
+            MovementSimulation simulation = CreateSimulation(Standing);
+            if (removeFloorAfterSampling)
+            {
+                simulation.Simulate(DeltaTime);
+                Assert.IsTrue(simulation.IsGrounded);
+                floor.transform.position += Vector3.down * 5f;
+                Physics.SyncTransforms();
+            }
+
+            simulation.Simulate(DeltaTime, new MovementInput { Jump = true });
+
+            Assert.AreEqual(removeFloorAfterSampling ? -0.4f : 6.728203f,
+                simulation.SelfVelocity.y, 1e-3f);
+        }
+
+        [TestCase(false, 1f)]
+        [TestCase(true, 6.2f)]
+        public void Jump_KeepsGroundControl_InTheTakeoffTick(bool running, float expectedSpeed)
+        {
+            MovementSimulation simulation = CreateGrounded();
+            Run(simulation, running ? Sprint : default, 20);
+            MovementInput jump = running ? default : Sprint;
+            jump.Jump = true;
+
+            simulation.Simulate(DeltaTime, jump);
+
+            TestAssert.AreEqual(new(expectedSpeed, 6.728f, 0f), simulation.SelfVelocity, "takeoff", 1e-3f);
+        }
+
+        private MovementSimulation CreateRunningUphill(float angle, bool keepClimbSpeed, float airAcceleration = 15f)
+        {
+            Quaternion rotation = Quaternion.Euler(0f, 0f, angle);
+            Vector3 normal = rotation * Vector3.up;
+            CreateBox(-normal * 0.5f, new(200f, 1f, 20f), rotation);
+            Vector3 start = new(0f, 0.5f + (0.5f + KinematicMotor.Skin) / normal.y, 0f);
+            MovementSimulation simulation = new(
+                new KinematicMotor(PhysicsScene, 0.5f, 2f, start), Gravity, new LocomotionSettings { KeepClimbSpeed = keepClimbSpeed, AirAcceleration = airAcceleration });
+            Run(simulation, Sprint, 20);
+            Assert.IsTrue(simulation.IsGrounded, "setup");
+            return simulation;
+        }
+
+        [Test]
+        public void Run_CountsSpeedAlongTheSlope([Values(20f, 45f)] float angle, [Values(0f, 60f, 90f, 180f)] float heading)
+        {
+            MovementSimulation simulation = CreateRunningUphill(angle, true);
+            MovementInput input = new() { Move = Quaternion.Euler(0f, heading, 0f) * Vector3.right, Sprint = true };
+            Run(simulation, input, 20);
+
+            Vector3 moved = simulation.Simulate(DeltaTime, input).ActualDisplacement;
+
+            Assert.AreEqual(7f * DeltaTime, moved.magnitude, 1e-4f, "speed");
+            Assert.AreEqual(0f, Vector3.Angle(input.Move, Vector3.ProjectOnPlane(moved, Vector3.up)), 0.1f, "heading");
+        }
+
+        [Test]
+        public void Jump_PressedAgainstWall_OnSlope_IsNotHigher()
+        {
+            MovementSimulation simulation = CreateRunningUphill(45f, true);
+            CreateBox(simulation.Position + Vector3.right * 1.02f, new(1f, 30f, 20f));
+            Run(simulation, Sprint, 20);
+            MovementInput jump = Sprint;
+            jump.Jump = true;
+
+            simulation.Simulate(DeltaTime, jump);
+
+            Assert.AreEqual(6.728f, simulation.SelfVelocity.y, 1e-3f);
+        }
+
+        [Test]
+        public void Jump_OffSlope_LimitsSteeringUphill_OnlyWhileRising()
+        {
+            MovementSimulation simulation = CreateRunningUphill(45f, true);
+            MovementInput jump = Sprint;
+            jump.Jump = true;
+            simulation.Simulate(DeltaTime, jump);
+            Run(simulation, Sprint, 5);
+            Assert.AreEqual(7f * Mathf.Cos(45f * Mathf.Deg2Rad), simulation.SelfVelocity.x, 1e-3f, "uphill");
+
+            for (int i = 0; simulation.SelfVelocity.y > 2f && i < 100; i++)
+            {
+                simulation.Simulate(DeltaTime, Sprint);
+            }
+
+            Assert.IsFalse(simulation.IsGrounded);
+            Assert.Greater(simulation.SelfVelocity.x, 5.5f, "once it no longer rises from the slope");
+        }
+
+        [TestCase(90f)]
+        [TestCase(180f)]
+        public void Jump_OffSlope_SteersFreely_SidewaysAndBack(float heading)
+        {
+            MovementSimulation simulation = CreateRunningUphill(45f, true, 1000f);
+            MovementInput jump = Sprint;
+            jump.Jump = true;
+            simulation.Simulate(DeltaTime, jump);
+            Vector3 direction = Quaternion.Euler(0f, heading, 0f) * Vector3.right;
+
+            simulation.Simulate(DeltaTime, new MovementInput { Move = direction, Sprint = true });
+
+            Assert.AreEqual(7f, Vector3.Dot(simulation.SelfVelocity, direction), 1e-3f);
+        }
+
+        [Test]
+        public void Jump_StartingToRunUphill_AddsTheSpeedGainedAtTakeoff()
+        {
+            MovementSimulation simulation = CreateRunningUphill(45f, true);
+            Run(simulation, default, 20);
+            MovementInput jump = Sprint;
+            jump.Jump = true;
+
+            simulation.Simulate(DeltaTime, jump);
+
+            TestAssert.AreEqual(new(1f, 7.728f, 0f), simulation.SelfVelocity, "1 m/s forward is 1 m/s of climb", 1e-3f);
+        }
+
+        [Test]
+        public void KeepClimbSpeed_SwitchedOffInTheAir_FreesTheSteering()
+        {
+            LocomotionSettings settings = new();
+            CreateBox(Vector3.down * 0.5f, new(200f, 1f, 20f), Quaternion.Euler(0f, 0f, 45f));
+            MovementSimulation simulation = new(
+                new KinematicMotor(PhysicsScene, 0.5f, 2f, Vector3.up * 1.2f), Gravity, settings);
+            Run(simulation, Sprint, 40);
+            MovementInput jump = Sprint;
+            jump.Jump = true;
+            simulation.Simulate(DeltaTime, jump);
+            float before = simulation.SelfVelocity.x;
+
+            settings.KeepClimbSpeed = false;
+            simulation.Simulate(DeltaTime, Sprint);
+
+            Assert.AreEqual(before + 15f * DeltaTime, simulation.SelfVelocity.x, 1e-3f);
+        }
+
+        [TestCase(0f)]
+        [TestCase(20f)]
+        [TestCase(30f)]
+        [TestCase(45f)]
+        public void Jump_RunningUphill_IsAsHighAboveTheSlope_AsOnFlatGround(float angle)
+        {
+            MovementSimulation simulation = CreateRunningUphill(angle, true);
+            float slope = Mathf.Tan(angle * Mathf.Deg2Rad);
+            float ground = simulation.Position.y - simulation.Position.x * slope;
+            MovementInput jump = Sprint;
+            jump.Jump = true;
+            simulation.Simulate(DeltaTime, jump);
+            float highest = 0f;
+            int ticks = 0;
+
+            for (; !simulation.IsGrounded && ticks < 100; ticks++)
+            {
+                highest = Mathf.Max(highest, simulation.Position.y - simulation.Position.x * slope - ground);
+                simulation.Simulate(DeltaTime, Sprint);
+            }
+
+            Assert.AreEqual(1.2f, highest, 0.01f);
+            Assert.That(ticks, Is.InRange(31, 35), "grounded as soon as it lands");
+        }
+
+        [Test]
+        public void Jump_WithoutClimbSpeed_IsLimitedToJumpHeight()
+        {
+            MovementSimulation simulation = CreateRunningUphill(20f, false);
+            MovementInput jump = Sprint;
+            jump.Jump = true;
+
+            simulation.Simulate(DeltaTime, jump);
+
+            Assert.AreEqual(6.728f, simulation.SelfVelocity.y, 1e-3f, "same as on flat ground");
+        }
+
+        [Test]
+        public void Jump_SwallowedBySlope_LeavesNothingBehind()
+        {
+            MovementSimulation simulation = CreateRunningUphill(45f, false);
+            MovementInput jump = new() { Move = Vector3.right, Sprint = true, Jump = true };
+
+            simulation.Simulate(DeltaTime, jump);
+            float lastRise = 0f;
+            for (int i = 0; !simulation.IsGrounded && i < 100; i++)
+            {
+                lastRise = simulation.SelfVelocity.y;
+                simulation.Simulate(DeltaTime, Sprint);
+            }
+
+            Assert.Greater(lastRise, 1f, "setup: the slope must catch it while it still rises");
+            Assert.AreEqual(0f, simulation.SelfVelocity.y, 1e-3f);
+
+            Run(simulation, default, 20);
+            simulation.Simulate(DeltaTime, new MovementInput { Jump = true });
+            Assert.AreEqual(6.728f, simulation.SelfVelocity.y, 1e-3f, "the next jump is a normal one");
+        }
+
+        [Test]
+        public void Updraft_LiftsCharacter_RunningUphill()
+        {
+            MovementSimulation simulation = CreateRunningUphill(20f, true);
+
+            for (int i = 0; i < 50; i++)
+            {
+                simulation.AddAcceleration(Wind.GetAcceleration(simulation.SelfVelocity, Vector3.up * 14f, 3f, DeltaTime));
+                simulation.Simulate(DeltaTime, Sprint);
+            }
+
+            Assert.IsFalse(simulation.IsGrounded);
+        }
+
+        [Test]
+        public void Updraft_WithUphillWind_LiftsCharacterOffTheSlope()
+        {
+            MovementSimulation simulation = CreateRunningUphill(45f, true);
+            Run(simulation, default, 20);
+            simulation.AddAcceleration(new(150f, 50f, 0f));
+
+            simulation.Simulate(DeltaTime);
+
+            TestAssert.AreEqual(new(2.2f, 2.8f, 0f), simulation.SelfVelocity, "up 0.6 after gravity, climb 2.2", 1e-3f);
+        }
+
+        [TestCase(-0.1f)]
+        [TestCase(0.1f)]
+        public void Jump_WorksOnMovingPlatform_AlreadyAtItsEndPose(float rise)
+        {
+            BoxCollider platform = CreateBox(new(0f, -0.5f, 0f), new(20f, 1f, 20f));
+            MovementSimulation simulation = CreateSimulation(Standing);
+            simulation.Simulate(DeltaTime);
+            platform.transform.position += Vector3.up * rise;
+            Physics.SyncTransforms();
+
+            simulation.Simulate(DeltaTime, new MovementInput { Jump = true }, new[] { Vector3.up * rise });
+
+            Assert.AreEqual(6.728f, simulation.SelfVelocity.y, 1e-3f);
+        }
+
+        [Test]
+        public void Jump_SeparatesFromSlope_WithUphillImpulseInTheSameTick()
+        {
+            Quaternion rotation = Quaternion.Euler(0f, 0f, 45f);
+            Vector3 normal = rotation * Vector3.up;
+            CreateBox(-normal * 0.5f, new(100f, 1f, 20f), rotation);
+            MovementSimulation simulation = CreateSimulation(new(0f, 0.5f + (0.5f + KinematicMotor.Skin) / normal.y, 0f));
+            simulation.Simulate(DeltaTime);
+            simulation.AddImpulse(Vector3.right * 10f);
+
+            MovementResult result = simulation.Simulate(DeltaTime, new MovementInput { Jump = true });
+
+            Assert.Greater(Vector3.Dot(result.ActualDisplacement, normal), 0.02f);
+        }
+
+        [Test]
+        public void Jump_WorksOnPlatform_WhenSomethingBlocksTheCarry()
+        {
+            BoxCollider platform = CreateBox(new(0f, -0.5f, 0f), new(20f, 1f, 20f));
+            Vector3 carry = Vector3.right * 0.2f;
+            Quaternion rotation = Quaternion.Euler(0f, 0f, 75f);
+            Vector3 normal = rotation * Vector3.up;
+            CreateBox(Standing + carry - Vector3.up * 0.5f - normal * 0.95f, new(4f, 1f, 20f), rotation);
+            MovementSimulation simulation = CreateSimulation(Standing);
+            Assert.AreSame(platform, simulation.Simulate(DeltaTime).Support, "setup");
+            platform.transform.position += carry;
+            Physics.SyncTransforms();
+
+            MovementResult result = simulation.Simulate(DeltaTime, new MovementInput { Jump = true }, new[] { carry });
+
+            Assert.Greater(result.ActualDisplacement.y, 0.08f);
+        }
+
+        [Test]
+        public void Jump_IgnoresSlopeBehindWall_WhenTheWallBlocksTheCarry()
+        {
+            CreateBox(new(0f, -0.5f, -10f), new(20f, 1f, 20f));
+            CreateBox(new(0f, 2f, 0f), new(20f, 10f, 0.04f));
+            Quaternion rotation = Quaternion.Euler(0f, 0f, 20f);
+            Vector3 normal = rotation * Vector3.up;
+            float offset = 0.5f + KinematicMotor.Skin - (0.5f + KinematicMotor.Skin) / normal.y;
+            CreateBox(new Vector3(0f, offset, 5.1f) - normal * 0.5f, new(20f, 1f, 10f), rotation);
+            MovementSimulation simulation = CreateSimulation(new(0f, 1f + KinematicMotor.Skin, -0.6f));
+            simulation.AddImpulse(Vector3.right * 7f);
+
+            simulation.Simulate(DeltaTime, new MovementInput { Jump = true }, new[] { Vector3.forward * 1.25f });
+
+            Assert.AreEqual(6.728f, simulation.SelfVelocity.y, 1e-3f);
+        }
+
+        [Test]
+        public void Jump_UsesPlatform_NotSlopeLeftBehind()
+        {
+            BoxCollider platform = CreateBox(new(0f, -0.5f, 0f), new(20f, 1f, 1.5f));
+            Quaternion rotation = Quaternion.Euler(0f, 0f, 20f);
+            Vector3 normal = rotation * Vector3.up;
+            float slopeY = 0.5f - (0.5f + KinematicMotor.Skin) / normal.y;
+            CreateBox(Vector3.up * slopeY - normal * 0.5f, new(20f, 1f, 0.8f), rotation);
+            MovementSimulation simulation = CreateSimulation(Standing);
+            Assert.AreSame(platform, simulation.Simulate(DeltaTime).Support, "setup");
+            Vector3 carry = Vector3.forward * 2f;
+            platform.transform.position += carry;
+            Physics.SyncTransforms();
+            simulation.AddImpulse(Vector3.right * 7f);
+
+            simulation.Simulate(DeltaTime, new MovementInput { Jump = true }, new[] { carry });
+
+            Assert.AreEqual(6.728f, simulation.SelfVelocity.y, 1e-3f);
+        }
+
+        [Test]
+        public void Jump_NeedsGround_OnThisSideOfTheWallThatBlocksTheCarry()
+        {
+            CreateBox(new(0f, 2f, 0f), new(20f, 10f, 0.04f));
+            CreateBox(new(0f, -0.5f, 5.1f), new(20f, 1f, 10f));
+            MovementSimulation simulation = CreateSimulation(Standing + Vector3.back * 0.6f);
+
+            simulation.Simulate(DeltaTime, new MovementInput { Jump = true }, new[] { Vector3.forward * 1.25f });
+
+            Assert.LessOrEqual(simulation.SelfVelocity.y, 0f);
+        }
+    }
+}
