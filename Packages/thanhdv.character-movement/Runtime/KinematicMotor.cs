@@ -388,7 +388,8 @@ namespace ThanhDV.CharacterMovement
             sideVelocity = ClipToPlanes(sideVelocity);
         }
 
-        private Vector3 ClipToPlanes(Vector3 vector)
+        /// <summary>Removes what points into the surfaces that the last move has hit.</summary>
+        internal Vector3 ClipToPlanes(Vector3 vector)
         {
             float scale = vector.magnitude;
 
@@ -468,7 +469,39 @@ namespace ThanhDV.CharacterMovement
             }
 
             // Ledge first: on an edge the capsule's own normal is tilted even when the surface is flat.
-            return IsWalkableLedge(contact, GetFoot(Position), out normal) || IsWalkable(normal);
+            return IsWalkableLedge(contact, GetFoot(Position), out normal) || IsWalkable(normal)
+                || FindGroundBeside(distance, ref contact, ref normal);
+        }
+
+        /// <summary>
+        /// At the foot of a steep slope the slope and the floor stop the capsule at the same distance, and either may be
+        /// reported. Looks for ground that is reached together with the steep contact, which still limits the distance.
+        /// </summary>
+        private bool FindGroundBeside(float distance, ref Contact contact, ref Vector3 normal)
+        {
+            float limit = contact.Distance;
+            float nearest = limit + ContactMargin;
+            bool found = false;
+            int count = Cast(Position, -Up, distance + Skin);
+
+            for (int i = 0; i < count; i++)
+            {
+                if (!TryGetContact(hits[i], -Up, out Contact candidate) || candidate.Distance >= nearest)
+                {
+                    continue;
+                }
+
+                if (IsWalkableLedge(candidate, GetFoot(Position), out Vector3 candidateNormal) || IsWalkable(candidateNormal))
+                {
+                    found = true;
+                    nearest = candidate.Distance;
+                    normal = candidateNormal;
+                    contact = candidate;
+                    contact.Distance = Mathf.Min(nearest, limit);
+                }
+            }
+
+            return found;
         }
 
         /// <summary>
@@ -548,28 +581,32 @@ namespace ThanhDV.CharacterMovement
 
             for (int i = 0; i < count; i++)
             {
-                RaycastHit hit = hits[i];
-
-                // Distance zero marks a collider that the cast started inside of.
-                if (hit.distance <= 0f || IsIgnored(hit.collider))
+                if (TryGetContact(hits[i], direction, out Contact candidate) && candidate.Distance < contact.Distance)
                 {
-                    continue;
-                }
-
-                float approach = Mathf.Max(-Vector3.Dot(direction, hit.normal), PlaneTolerance);
-                float allowed = Mathf.Max(0f, hit.distance - Skin / approach);
-
-                if (allowed < contact.Distance)
-                {
-                    contact.Collider = hit.collider;
-                    contact.Normal = hit.normal;
-                    contact.Distance = allowed;
-                    contact.Point = hit.point;
-                    contact.HasPoint = true;
+                    contact = candidate;
                 }
             }
 
             return contact.HasPoint;
+        }
+
+        private bool TryGetContact(in RaycastHit hit, Vector3 direction, out Contact contact)
+        {
+            contact = default;
+
+            // Distance zero marks a collider that the cast started inside of.
+            if (hit.distance <= 0f || IsIgnored(hit.collider))
+            {
+                return false;
+            }
+
+            float approach = Mathf.Max(-Vector3.Dot(direction, hit.normal), PlaneTolerance);
+            contact.Collider = hit.collider;
+            contact.Normal = hit.normal;
+            contact.Distance = Mathf.Max(0f, hit.distance - Skin / approach);
+            contact.Point = hit.point;
+            contact.HasPoint = true;
+            return true;
         }
 
         private bool IsIgnored(Collider other)

@@ -135,11 +135,13 @@ namespace ThanhDV.CharacterMovement
             SelfVelocity = result.ResolvedVelocity;
             support = result.Support;
 
-            // What locomotion really gained in the jump tick, now that a wall had its chance to stop it.
-            if (jumps && IsRising && locomotion.KeepClimbSpeed)
+            // What locomotion gained in the jump tick turns into climb speed only now, as far as no wall has taken it away.
+            if (jumps && locomotion.KeepClimbSpeed && IsRising)
             {
-                float gained = GetClimbSpeed(SelfVelocity, groundNormal) - Mathf.Max(0f, GetClimbSpeed(takeoffVelocity, groundNormal));
-                SelfVelocity += motor.Up * Mathf.Max(0f, gained);
+                float climb = Mathf.Min(GetClimbSpeed(velocity, groundNormal), GetClimbSpeed(SelfVelocity, groundNormal));
+                float gained = Mathf.Max(0f, climb - Mathf.Max(0f, GetClimbSpeed(takeoffVelocity, groundNormal)));
+                SelfVelocity = motor.ClipToPlanes(SelfVelocity + motor.Up * gained);
+                result = new MovementResult(result.ActualDisplacement, SelfVelocity, result.IntentBlocked, support, result.ResolvedSideVelocity);
             }
 
             if (phase != null)

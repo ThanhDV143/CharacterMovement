@@ -483,6 +483,101 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.Greater(Vector3.Distance(motor.Position, new(0f, 0f, -2f)), 0.1f);
         }
 
+        /// <summary>
+        /// Both surfaces leave no room downward. Which one a query returns first must not matter: here the slope is always
+        /// the nearer one. The smaller gap counts as touching, and then the first query does not cast at all.
+        /// </summary>
+        [Test]
+        public void FootOfSteepSlope_IsSupportedByTheFloor(
+            [Values(0.0008f, 0.00025f)] float slopeGap, [Values(0f, 0.004f)] float floorDrop, [Values] bool sidewaysUp)
+        {
+            Quaternion world = sidewaysUp ? Quaternion.Euler(0f, 0f, -90f) : Quaternion.identity;
+            Vector3 position = world * new Vector3(0f, Standing.y + 0.00025f, 0f);
+            Quaternion slope = world * Quaternion.Euler(0f, 0f, 57f);
+            Vector3 lowerCenter = position - world * Vector3.up * (Height * 0.5f - Radius);
+            CreateBox(lowerCenter - slope * Vector3.up * (Radius + slopeGap + 0.5f), new(4f, 1f, 10f), slope);
+            BoxCollider floor = CreateBox(world * new Vector3(0f, -0.5f - floorDrop, 0f), new(40f, 1f, 40f), world);
+            KinematicMotor motor = CreateMotor(position, new() { Up = world * Vector3.up });
+
+            Collider support = motor.FindSupportAfterCarry(null, DeltaTime, out Vector3 normal);
+
+            // Further down the floor is out of reach: the slope stops the character before it gets there.
+            Assert.AreSame(floorDrop > 0f ? null : floor, support);
+            TestAssert.AreEqual(position, motor.Position, "position");
+
+            if (support != null)
+            {
+                TestAssert.AreEqual(world * Vector3.up, normal, "normal");
+            }
+        }
+
+        [TestCase(0f)]
+        [TestCase(0.004f)]
+        public void SnapBesideSteepSlope_StopsAtTheSlope(float extraDrop)
+        {
+            const float Drop = 0.1f;
+            Vector3 start = Standing + new Vector3(0f, Drop + 0.00025f, -1f);
+            CreateBox(new(0f, Drop - 0.5f, -1.3f), new(6f, 1f, 1.4f));
+            BoxCollider floor = CreateBox(new(0f, -0.5f - extraDrop, 0f), new(40f, 1f, 40f));
+            Quaternion slope = Quaternion.Euler(0f, 0f, 57f);
+            Vector3 normal = slope * Vector3.up;
+            Vector3 lowerCenter = start - Vector3.up * (Height * 0.5f - Radius);
+            float gap = KinematicMotor.Skin + Drop * normal.y;
+            CreateBox(lowerCenter - normal * (Radius + gap + 0.5f), new(4f, 1f, 10f), slope);
+            KinematicMotor motor = CreateMotor(start);
+
+            MovementResult result = motor.Move(new() { SelfVelocity = Vector3.forward / DeltaTime }, DeltaTime);
+
+            // The slope leaves room for exactly this drop. A floor further down is not reached, so there is no snap.
+            bool reachesFloor = extraDrop == 0f;
+            Assert.AreSame(reachesFloor ? floor : null, result.Support);
+            TestAssert.AreEqual(start + Vector3.forward - Vector3.up * (reachesFloor ? Drop : 0f), motor.Position, "position");
+        }
+
+        [Test]
+        public void SnapBesideSteepSlope_ReportsTheNearerFloor([Values] bool nearerFirst)
+        {
+            const float Snap = 0.0009f;
+            Vector3 start = Standing + Vector3.up * 0.001f;
+            Quaternion slope = Quaternion.Euler(0f, 0f, 57f);
+            Vector3 normal = slope * Vector3.up;
+            Vector3 lowerCenter = start - Vector3.up * (Height * 0.5f - Radius);
+            float gap = KinematicMotor.Skin + Snap * normal.y;
+            CreateBox(lowerCenter - normal * (Radius + gap + 0.5f), new(4f, 1f, 10f), slope);
+            BoxCollider first = CreateBox(new(0f, nearerFirst ? -0.5f : -0.5003f, 0f), new(40f, 1f, 40f));
+            BoxCollider second = CreateBox(new(0f, nearerFirst ? -0.5003f : -0.5f, 0f), new(40f, 1f, 40f));
+            KinematicMotor motor = CreateMotor(start);
+
+            MovementResult result = motor.Move(default, DeltaTime);
+
+            Assert.AreSame(nearerFirst ? first : second, result.Support);
+            Assert.AreEqual(start.y - Snap, motor.Position.y, 5e-5f);
+        }
+
+        [Test]
+        public void FootOfSteepSlope_LetsCharacterJump()
+        {
+            CreateSlope(1f, 57f);
+            CreateFloor();
+            MovementInput input = new() { Move = new(1f, 0f, 0.3f), Sprint = true };
+
+            for (int i = 0; i < 30; i++)
+            {
+                MovementSimulation simulation = new(CreateMotor(new(i * 0.013f - 1f, Standing.y, 0f)), Vector3.down * 20f);
+
+                for (int tick = 0; tick < 20 + i; tick++)
+                {
+                    simulation.Simulate(DeltaTime, input);
+                    Assert.IsTrue(simulation.IsGrounded, $"run {i}, tick {tick}");
+                }
+
+                input.Jump = true;
+                simulation.Simulate(DeltaTime, input);
+                input.Jump = false;
+                Assert.Greater(simulation.SelfVelocity.y, 5f, $"run {i}");
+            }
+        }
+
         [TestCase(0f)]
         [TestCase(-0.5f)]
         [TestCase(-5f)]

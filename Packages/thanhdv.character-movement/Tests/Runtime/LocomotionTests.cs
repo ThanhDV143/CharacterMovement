@@ -279,9 +279,77 @@ namespace ThanhDV.CharacterMovement.Tests
             MovementInput jump = Sprint;
             jump.Jump = true;
 
-            simulation.Simulate(DeltaTime, jump);
+            MovementResult result = simulation.Simulate(DeltaTime, jump);
 
             TestAssert.AreEqual(new(1f, 7.728f, 0f), simulation.SelfVelocity, "1 m/s forward is 1 m/s of climb", 1e-3f);
+            TestAssert.AreEqual(simulation.SelfVelocity, result.ResolvedVelocity, "result");
+        }
+
+        [Test]
+        public void Jump_CancelledByDownwardImpulse_StaysOnTheGround()
+        {
+            MovementSimulation simulation = CreateRunningUphill(45f, true);
+            Run(simulation, default, 20);
+            simulation.AddImpulse(Vector3.down * 6.728204f);
+            MovementInput jump = Sprint;
+            jump.Jump = true;
+
+            simulation.Simulate(DeltaTime, jump);
+
+            Assert.IsTrue(simulation.IsGrounded);
+            TestAssert.AreEqual(Vector3.right, simulation.SelfVelocity, "velocity", 1e-3f);
+        }
+
+        [Test]
+        public void Jump_StartingToRunUphill_BrushingWallBeside_KeepsTheSpeedGained()
+        {
+            MovementSimulation simulation = CreateRunningUphill(45f, true);
+            Run(simulation, default, 20);
+            CreateBox(simulation.Position + Vector3.forward * 1.006f, new(10f, 10f, 1f));
+            simulation.AddImpulse(Vector3.forward * 0.5f);
+            MovementInput jump = Sprint;
+            jump.Jump = true;
+
+            simulation.Simulate(DeltaTime, jump);
+
+            TestAssert.AreEqual(new(1f, 7.728f, 0f), simulation.SelfVelocity, "velocity", 1e-3f);
+        }
+
+        [Test]
+        public void Jump_IntoSlantedCeiling_LeavesNoVelocityIntoIt()
+        {
+            MovementSimulation simulation = CreateRunningUphill(45f, true);
+            Run(simulation, default, 20);
+            Quaternion rotation = Quaternion.Euler(0f, 0f, 45f);
+            Vector3 normal = rotation * Vector3.up;
+            CreateBox(simulation.Position + Vector3.up * 0.5f + normal * 1.03f, new(10f, 1f, 10f), rotation);
+
+            simulation.Simulate(DeltaTime, new MovementInput { Jump = true });
+
+            Assert.Greater(simulation.SelfVelocity.x, 3f, "setup: turned aside by the ceiling");
+            Assert.AreEqual(0f, Vector3.Dot(simulation.SelfVelocity, normal), 1e-3f);
+        }
+
+        /// <summary>The two surfaces only take the sideways speed away. The climb speed then must not push into the upper one.</summary>
+        [Test]
+        public void Jump_IntoCreaseUnderCeiling_LeavesNoVelocityIntoIt()
+        {
+            MovementSimulation simulation = CreateRunningUphill(45f, true);
+            Run(simulation, default, 20);
+            Vector3 across = new Vector3(6.728204f, -1f, 0f).normalized;
+            Vector3 ceiling = (Vector3.forward + across).normalized;
+            Vector3 wall = (Vector3.forward - across).normalized;
+            CreateBox(simulation.Position + Vector3.up * 0.5f - ceiling * 1.01f, new(10f, 1f, 10f), Quaternion.FromToRotation(Vector3.up, ceiling));
+            CreateBox(simulation.Position - Vector3.up * 0.5f - wall * 1.02f, new(10f, 1f, 10f), Quaternion.FromToRotation(Vector3.up, wall));
+            simulation.AddImpulse(Vector3.back * 2f);
+            MovementInput jump = Sprint;
+            jump.Jump = true;
+
+            simulation.Simulate(DeltaTime, jump);
+
+            Assert.Greater(simulation.SelfVelocity.z, -1e-3f, "setup: stopped by the crease");
+            Assert.Greater(simulation.SelfVelocity.y, 6.7f, "setup: still rising");
+            Assert.GreaterOrEqual(Vector3.Dot(simulation.SelfVelocity, ceiling), -1e-3f);
         }
 
         [Test]
