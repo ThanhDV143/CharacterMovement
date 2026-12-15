@@ -511,6 +511,202 @@ namespace ThanhDV.CharacterMovement.Tests
             }
         }
 
+        [Test]
+        public void RunningIntoSteepBank_OnSlope_SlidesAlongTheirCrease(
+            [Values(-45f, -10f, 0f, 10f, 45f)] float slope, [Values(55f, 80f, 90f, 125f)] float bank)
+        {
+            Vector3 ground = Quaternion.Euler(0f, 0f, slope) * Vector3.up;
+            Vector3 face = Quaternion.Euler(-bank, 0f, 0f) * Vector3.up;
+            CreateBox(-ground * 0.5f, new(60f, 1f, 60f), Quaternion.FromToRotation(Vector3.up, ground));
+            CreateBox(Vector3.forward * 2.5f - face * 0.5f, new(60f, 1f, 60f), Quaternion.FromToRotation(Vector3.up, face));
+            KinematicMotor motor = CreateMotor(new(0f, 0.5f + (Radius + KinematicMotor.Skin) / ground.y, 0f));
+            Vector3 velocity = new(3f, 0f, 3f);
+            Walk(motor, velocity, 250, out _);
+            Vector3 start = motor.Position;
+
+            Walk(motor, velocity, 25, out MovementResult last);
+
+            Vector3 crease = Vector3.ProjectOnPlane(Vector3.Cross(ground, face), Vector3.up);
+            Vector3 moved = Vector3.ProjectOnPlane(motor.Position - start, Vector3.up);
+            TestAssert.AreEqual(Vector3.Project(velocity, crease) * 0.5f, moved, "moved", Tolerance);
+            Assert.IsNotNull(last.Support);
+        }
+
+        [Test]
+        public void RunningUnderCeiling_ThatComesDown_SlidesAlongIt(
+            [Values(-35f, 0f, 35f)] float slope, [Values(0.1f, 0.3f, 2f)] float closing)
+        {
+            KinematicMotor motor = CreateUnderClosingCeiling(slope, closing, out Vector3 ground, out Vector3 ceiling);
+            Vector3 velocity = new(2f, 0f, 2f);
+            Walk(motor, velocity, 200, out _);
+            Vector3 before = motor.Position;
+
+            Walk(motor, velocity, 25, out _);
+
+            Vector3 crease = Vector3.ProjectOnPlane(Vector3.Cross(ground, ceiling), Vector3.up);
+            Vector3 moved = Vector3.ProjectOnPlane(motor.Position - before, Vector3.up);
+            TestAssert.AreEqual(Vector3.Project(velocity, crease) * 0.5f, moved, "moved", Tolerance);
+
+            Vector3 foot = motor.Position + Vector3.down * (Height * 0.5f - Radius);
+            Assert.Greater(Vector3.Dot(foot, ground), Radius, "pressed into the ground");
+        }
+
+        [Test]
+        public void JumpingUnderCeiling_ThatComesDown_IsNotPressedIntoTheGround()
+        {
+            KinematicMotor motor = CreateUnderClosingCeiling(-35f, 3f, out Vector3 ground, out _);
+            MovementSimulation simulation = new(motor, new Vector3(0f, -20f, 0f));
+            Vector3 direction = Quaternion.Euler(0f, -15f, 0f) * Vector3.right;
+
+            for (int i = 0; i < 200; i++)
+            {
+                simulation.Simulate(DeltaTime, new MovementInput { Move = direction, Jump = i % 25 == 5 });
+
+                Vector3 foot = motor.Position + Vector3.down * (Height * 0.5f - Radius);
+                Assert.Greater(Vector3.Dot(foot, ground), Radius, $"tick {i}");
+            }
+        }
+
+        /// <summary>The ceiling meets the head after half a meter, and comes down towards +z.</summary>
+        private KinematicMotor CreateUnderClosingCeiling(float slope, float closing, out Vector3 ground, out Vector3 ceiling)
+        {
+            Quaternion rotation = Quaternion.Euler(0f, 0f, slope);
+            ground = rotation * Vector3.up;
+            CreateBox(-ground * 0.5f, new(60f, 1f, 60f), rotation);
+            Vector3 start = new(0f, 0.5f + (Radius + KinematicMotor.Skin) / ground.y, 0f);
+
+            ceiling = Quaternion.AngleAxis(closing, rotation * Vector3.right) * -ground;
+            float gap = KinematicMotor.Skin + 0.5f * Mathf.Sin(closing * Mathf.Deg2Rad);
+            Vector3 head = start + Vector3.up * (Height * 0.5f - Radius);
+            CreateBox(head - ceiling * (Radius + gap + 0.5f), new(60f, 1f, 60f), Quaternion.FromToRotation(Vector3.up, ceiling));
+            return CreateMotor(start);
+        }
+
+        [TestCase(0f)]
+        [TestCase(10f)]
+        public void Carry_UpAlongWall_OffTheSideOfASlope_KeepsItsRise(float uphillSpeed)
+        {
+            Quaternion rotation = Quaternion.Euler(0f, 0f, 30f);
+            Vector3 normal = rotation * Vector3.up;
+            CreateBox(Vector3.back * 4.75f - normal * 0.5f, new(20f, 1f, 10f), rotation);
+            CreateBox(new(1f + KinematicMotor.Skin * 0.5f, 0f, 0f), new(1f, 10f, 20f));
+            float standingHeight = Height * 0.5f - Radius + (Radius + KinematicMotor.Skin) / normal.y;
+            KinematicMotor motor = CreateMotor(Vector3.up * standingHeight);
+
+            MovementResult result = motor.Move(new MovementRequest
+            {
+                SelfVelocity = Vector3.right * uphillSpeed,
+                CarryDisplacements = new[] { new Vector3(0.2f, 0.2f, 2f) },
+            }, DeltaTime);
+
+            Assert.IsNull(result.Support, "the carry has left the slope");
+            TestAssert.AreEqual(new(0f, 0.2f, 2f), result.ActualDisplacement, "displacement", 1e-3f);
+        }
+
+        [TestCase(0f)]
+        [TestCase(0.02f)]
+        public void Jump_AwayFromOverlappingSlope_DoesNotGetAnExtraPush(float carryDistance)
+        {
+            const float overlap = 0.04f;
+            Quaternion rotation = Quaternion.Euler(0f, 0f, 30f);
+            Vector3 normal = rotation * Vector3.up;
+            CreateBox(-normal * 0.5f, new(20f, 1f, 20f), rotation);
+            float startHeight = Height * 0.5f - Radius + (Radius - overlap) / normal.y;
+            KinematicMotor motor = CreateMotor(Vector3.up * startHeight);
+            Vector3 velocity = new(-5f, 3f, 0f);
+            Vector3 carry = normal * carryDistance;
+
+            MovementResult result = motor.Move(new MovementRequest
+            {
+                SelfVelocity = velocity,
+                CarryDisplacements = carryDistance > 0f ? new[] { carry } : null,
+            }, DeltaTime);
+
+            Assert.IsNull(result.Support);
+            TestAssert.AreEqual(velocity * DeltaTime + carry, result.ActualDisplacement, "displacement", 1e-3f);
+        }
+
+        [TestCase(0f, 0.2f, 0f, 0f, 0.015f)]
+        [TestCase(10f, -0.1f, 0.1f, 0f, 0.127f)]
+        [TestCase(0f, 0.2f, -0.12f, 0.02f, -0.005f)]
+        public void Carry_SlidingAlongWall_LeavesSlopeWithoutUnusedClimb(
+            float uphillSpeed, float carryX, float carryRise, float airGap, float maxRise)
+        {
+            const float wallTravel = 0.02f;
+            Quaternion ramp = Quaternion.Euler(0f, 0f, 30f);
+            Vector3 normal = ramp * Vector3.up;
+            CreateBox(Vector3.back * 4f - normal * 0.5f, new(20f, 1f, 10f), ramp);
+            CreateBox(new(Radius + KinematicMotor.Skin + wallTravel + 0.5f, 0f, 0f), new(1f, 10f, 20f));
+            float standingHeight = Height * 0.5f - Radius + (Radius + KinematicMotor.Skin) / normal.y;
+            KinematicMotor motor = CreateMotor(Vector3.up * (standingHeight + airGap));
+
+            MovementResult result = motor.Move(new MovementRequest
+            {
+                SelfVelocity = Vector3.right * uphillSpeed,
+                CarryDisplacements = new[] { new Vector3(carryX, carryRise, 2f) },
+            }, DeltaTime);
+
+            Assert.IsNull(result.Support, "the capsule left the ramp");
+            Assert.That(result.ActualDisplacement.x, Is.EqualTo(wallTravel).Within(0.002f));
+            Assert.That(result.ActualDisplacement.z, Is.EqualTo(2f).Within(0.002f));
+            Assert.That(result.ActualDisplacement.y, Is.LessThan(maxRise), "unused climb");
+        }
+
+        /// <summary>PhysX finds no way out of a mesh for a capsule right on a ridge of it.</summary>
+        [Test]
+        public void PinchedUnderRidgeOfMesh_DoesNotEnterIt()
+        {
+            const float Gap = 0.0004f;
+            Mesh mesh = new()
+            {
+                vertices = new Vector3[] { new(-2f, 0.02f, -2f), new(0f, 0f, -2f), new(2f, 0.02f, -2f), new(-2f, 0.02f, 2f), new(0f, 0f, 2f), new(2f, 0.02f, 2f) },
+                triangles = new[] { 0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4 },
+            };
+            GameObject go = new("Ceiling");
+            SceneManager.MoveGameObjectToScene(go, Scene);
+            go.transform.position = Vector3.up * (Height + 2f * Gap);
+            go.AddComponent<MeshCollider>().sharedMesh = mesh;
+            CreateBox(Vector3.down * 0.5f, new(10f, 1f, 10f));
+            KinematicMotor motor = CreateMotor(Vector3.up * (Height * 0.5f + Gap));
+
+            motor.Move(default, DeltaTime);
+            motor.Move(new MovementRequest { SelfVelocity = Vector3.up * 5f }, DeltaTime);
+            float top = motor.Position.y + Height * 0.5f;
+            Object.Destroy(mesh);
+
+            Assert.LessOrEqual(top, Height + 2f * Gap);
+        }
+
+        [TestCase(-30f, 0f)]
+        [TestCase(-30f, 0.04f)]
+        [TestCase(30f, 0f)]
+        public void Carry_AlongWall_OffTheSideOfASlope_IsNotLifted(float slope, float rise)
+        {
+            Quaternion rotation = Quaternion.Euler(0f, 0f, slope);
+            Vector3 normal = rotation * Vector3.up;
+            CreateBox(Vector3.back * 4.75f - normal * 0.5f, new(20f, 1f, 10f), rotation);
+            CreateBox(new(1f + KinematicMotor.Skin, 0f, 0f), new(1f, 10f, 20f));
+            KinematicMotor motor = CreateMotor(Vector3.up * (0.5f + (Radius + KinematicMotor.Skin) / normal.y));
+
+            MovementResult result = motor.Move(new() { CarryDisplacements = new[] { new Vector3(0.2f, rise, 2f) } }, DeltaTime);
+
+            TestAssert.AreEqual(new(0f, rise, 2f), result.ActualDisplacement, "displacement", 1e-3f);
+        }
+
+        [TestCase(2f)]
+        [TestCase(4f)]
+        public void Carry_IntoTiltedCeiling_BlocksUpwardIntent(float tilt)
+        {
+            CreateFloor();
+            Quaternion rotation = Quaternion.Euler(0f, 0f, tilt);
+            CreateBox(Vector3.up * 2.05f + rotation * Vector3.up * 0.5f, new(20f, 1f, 20f), rotation);
+            KinematicMotor motor = CreateMotor(Standing);
+
+            MovementResult result = motor.Move(new() { TrackedIntent = Vector3.up, CarryDisplacements = new[] { Vector3.up * 0.1f } }, DeltaTime);
+
+            Assert.IsTrue(result.IntentBlocked);
+        }
+
         [TestCase(0f)]
         [TestCase(0.004f)]
         public void SnapBesideSteepSlope_StopsAtTheSlope(float extraDrop)

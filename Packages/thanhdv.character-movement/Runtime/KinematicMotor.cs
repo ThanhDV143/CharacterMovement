@@ -193,6 +193,9 @@ namespace ThanhDV.CharacterMovement
 
             // Carry is not held to the ground plane up front: on a descending platform the ground has moved away too.
             Vector3 remaining = selfMove + carry;
+
+            // The same without the climb that following the ground adds: that depends on what walls leave of the move.
+            Vector3 withoutClimb = Vector3.ProjectOnPlane(selfMove, Up) + Vector3.Project(carry, Up);
             float startHeight = Vector3.Dot(Position, Up);
 
             for (int i = 0; i < MaxSlideIterations; i++)
@@ -214,17 +217,18 @@ namespace ThanhDV.CharacterMovement
 
                 Position += direction * contact.Distance;
                 remaining -= direction * contact.Distance;
+                withoutClimb *= 1f - contact.Distance / distance;
 
                 if (TryLand(contact, remaining))
                 {
                     ApplyGroundContact();
                 }
-                else if (!grounded || !TryStepUp(ref remaining))
+                else if (!grounded || !TryStepUp(ref remaining, ref withoutClimb))
                 {
                     AddObstruction(contact.Normal);
                 }
 
-                remaining = Constrain(remaining);
+                remaining = Constrain(remaining, ref withoutClimb);
             }
 
             // Height gained by following a slope is given back, so running over its crest does not launch the character.
@@ -280,6 +284,10 @@ namespace ThanhDV.CharacterMovement
 
         private void AddObstruction(Vector3 normal)
         {
+            // A ceiling stops an upward intent, also where it acts as a wall for walking.
+            bool isCeilingAhead = Vector3.Dot(normal, Up) < 0f && Vector3.Dot(trackedIntent, Up) > ObstructionTolerance
+                && Vector3.Dot(trackedIntent, normal) < -ObstructionTolerance;
+
             if (grounded)
             {
                 normal = FlattenObstruction(normal);
@@ -288,28 +296,28 @@ namespace ThanhDV.CharacterMovement
             planes[planeCount++] = normal;
             ClipVelocities();
 
-            if (Vector3.Dot(trackedIntent, normal) < -ObstructionTolerance)
+            if (isCeilingAhead || Vector3.Dot(trackedIntent, normal) < -ObstructionTolerance)
             {
                 intentBlocked = true;
             }
         }
 
-        /// <summary>While grounded a steep surface acts as a vertical wall, so it neither lifts nor presses down the character.</summary>
+        /// <summary>
+        /// While grounded a steep surface acts as a vertical wall, so it neither lifts nor presses down the character. The
+        /// wall stands on the line where the surface meets the ground: on a slope, that is not the surface's own heading.
+        /// </summary>
         private Vector3 FlattenObstruction(Vector3 normal)
         {
-            Vector3 horizontal = Vector3.ProjectOnPlane(normal, Up);
+            Vector3 horizontal = normal - groundNormal * (Vector3.Dot(normal, Up) / Vector3.Dot(groundNormal, Up));
 
-            if (horizontal.magnitude > 0.05f)
-            {
-                return horizontal.normalized;
-            }
+            // Little is left below a ceiling that comes down gently, so rounding errors would tilt the wall.
+            horizontal = Vector3.ProjectOnPlane(horizontal, Up);
 
-            // Flat ceiling above a slope: what is blocked is walking further uphill.
-            Vector3 downhill = Vector3.ProjectOnPlane(groundNormal, Up);
-            return downhill.magnitude > 0.01f ? downhill.normalized : normal;
+            // A ceiling parallel to the ground meets it nowhere.
+            return horizontal.magnitude > PlaneTolerance ? horizontal.normalized : normal;
         }
 
-        private bool TryStepUp(ref Vector3 remaining)
+        private bool TryStepUp(ref Vector3 remaining, ref Vector3 withoutClimb)
         {
             Vector3 forward = Vector3.ProjectOnPlane(remaining, Up);
             float forwardDistance = forward.magnitude;
@@ -353,13 +361,27 @@ namespace ThanhDV.CharacterMovement
             Position = candidate - Up * landing.Distance;
             groundNormal = normal;
             remaining = forward - direction * progress;
+            withoutClimb = Vector3.ProjectOnPlane(withoutClimb, Up) * (1f - progress / forwardDistance);
             return true;
         }
 
-        /// <summary>Removes the parts of a displacement that known walls and ground do not allow.</summary>
-        private Vector3 Constrain(Vector3 displacement)
+        /// <summary>
+        /// Removes the parts of a displacement that known walls and ground do not allow. What a wall takes away from a walk
+        /// takes its climb along, or the rest would lead up off the slope. The height of the carry stays.
+        /// </summary>
+        private Vector3 Constrain(Vector3 displacement, ref Vector3 withoutClimb)
         {
-            displacement = ClipToPlanes(displacement);
+            Vector3 clipped = ClipToPlanes(displacement);
+
+            if (grounded)
+            {
+                withoutClimb = ClipToPlanes(withoutClimb);
+                float height = Mathf.Max(Vector3.Dot(withoutClimb, Up) + GetClimb(withoutClimb), GetClimb(clipped));
+                Vector3 following = Vector3.ProjectOnPlane(clipped, Up) + Up * height;
+                clipped = IsAllowedByPlanes(following, displacement.magnitude) ? following : clipped;
+            }
+
+            displacement = clipped;
 
             if (grounded && Vector3.Dot(displacement, groundNormal) < 0f)
             {
@@ -372,8 +394,12 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Keeps the horizontal distance on slopes. How fast to run there is up to the caller.</summary>
         private Vector3 FollowGround(Vector3 displacement)
         {
-            Vector3 horizontal = Vector3.ProjectOnPlane(displacement, Up);
-            return horizontal - Up * (Vector3.Dot(horizontal, groundNormal) / Vector3.Dot(Up, groundNormal));
+            return Vector3.ProjectOnPlane(displacement, Up) + Up * GetClimb(displacement);
+        }
+
+        private float GetClimb(Vector3 displacement)
+        {
+            return -Vector3.Dot(Vector3.ProjectOnPlane(displacement, Up), groundNormal) / Vector3.Dot(Up, groundNormal);
         }
 
         private void ClipVelocities()
@@ -645,16 +671,23 @@ namespace ThanhDV.CharacterMovement
             for (int iteration = 0; iteration <= MaxDepenetrationIterations; iteration++)
             {
                 bool moved = false;
+                bool isInside = false;
                 int count = Overlap(Position);
 
                 for (int i = 0; i < count; i++)
                 {
                     if (!ComputePenetration(Position, overlaps[i], out Vector3 normal, out float depth))
                     {
+                        // Inside a mesh, PhysX may find the overlap but no way out of it.
+                        isInside |= !IsIgnored(overlaps[i]);
                         continue;
                     }
 
-                    float push = depth + Skin - Mathf.Max(0f, Vector3.Dot(expectedMove, normal));
+                    // The move is not expected to clear what these pushes add: between two surfaces, each push would
+                    // then press the character further into the other one.
+                    float push = depth + Skin;
+                    float added = Mathf.Max(0f, Vector3.Dot(start - Position, normal));
+                    push -= Mathf.Clamp(Vector3.Dot(expectedMove, normal), 0f, Mathf.Max(0f, push - added));
 
                     if (push > PlaneTolerance)
                     {
@@ -665,6 +698,11 @@ namespace ThanhDV.CharacterMovement
 
                 if (!moved)
                 {
+                    if (isInside)
+                    {
+                        break;
+                    }
+
                     return;
                 }
             }
