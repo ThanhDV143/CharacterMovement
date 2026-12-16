@@ -78,6 +78,12 @@ namespace ThanhDV.CharacterMovement
             bool jumps = phase == null && grounded && input.Jump;
             Vector3 velocity = SelfVelocity;
 
+            // The ground has taken up the fall. What is left of it must not weaken a jump.
+            if (grounded && phase == null)
+            {
+                velocity = motor.RemoveDownward(velocity);
+            }
+
             // Speed the character really has. What the input asks for may be blocked, so it must not make a jump higher.
             Vector3 takeoffVelocity = velocity + pendingImpulse;
 
@@ -130,6 +136,7 @@ namespace ThanhDV.CharacterMovement
                 TrackedIntent = phase == null ? Vector3.zero : phase.Direction,
                 CarryDisplacements = carryDisplacements,
                 SideVelocity = phase == null ? Vector3.zero : Vector3.ProjectOnPlane(velocity, phase.Direction),
+                StopsOnContact = phase != null && phase.EndOnContact,
             };
             MovementResult result = motor.Move(request, deltaTime);
             SelfVelocity = result.ResolvedVelocity;

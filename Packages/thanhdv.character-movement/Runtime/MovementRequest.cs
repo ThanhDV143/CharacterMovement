@@ -18,5 +18,8 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>The part of SelfVelocity that no phase writes. Resolved on its own as well, against the same surfaces.</summary>
         internal Vector3 SideVelocity;
+
+        /// <summary>The tracked intent wants to reach what is in its way, so nothing may lead the move past it.</summary>
+        internal bool StopsOnContact;
     }
 }

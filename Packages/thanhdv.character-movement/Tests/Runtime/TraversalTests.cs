@@ -207,6 +207,187 @@ namespace ThanhDV.CharacterMovement.Tests
             TestAssert.AreEqual(new(1.4f, Standing.y, 0f), motor.Position, "position", Tolerance);
         }
 
+        /// <summary>The steeper the contact with the edge, the longer the way straight down across the skin.</summary>
+        [Test]
+        public void StandingOnEdge_WithSideOfRoundBottom_IsSupported([Values(0.25f, 0.3f, 0.5f)] float upward)
+        {
+            const float SmallRadius = 0.4f;
+            BoxCollider box = CreateBox(new(-5f, -0.5f, 0f), new(10f, 1f, 10f));
+            float reach = SmallRadius + KinematicMotor.Skin;
+            Vector3 position = new(reach * Mathf.Sqrt(1f - upward * upward), 0.5f + reach * upward, 0f);
+
+            Assert.AreSame(box, CreateSmall(position).Move(default, DeltaTime).Support);
+            Assert.AreSame(box, CreateSmall(position).FindSupportAfterCarry(null, DeltaTime, out _));
+            Assert.IsNull(CreateSmall(position + Vector3.up * 0.015f).FindSupportAfterCarry(null, DeltaTime, out _), "too high");
+
+            KinematicMotor CreateSmall(Vector3 start) => new(PhysicsScene, SmallRadius, 1.8f, start);
+        }
+
+        /// <summary>Straight below the side of the round bottom, an edge is far away although a plane there would be close.</summary>
+        [Test]
+        public void EdgeBesideRoundBottom_IsNotSupport_FromAbove([Values(0.1f, 0.22f)] float above)
+        {
+            const float SmallRadius = 0.4f;
+            CreateBox(new(-5f, -0.5f, 0f), new(10f, 1f, 10f));
+            KinematicMotor motor = new(PhysicsScene, SmallRadius, 1.8f, new(SmallRadius - 1e-4f, above + 0.5f, 0f));
+
+            Assert.IsNull(motor.FindSupportAfterCarry(null, DeltaTime, out _));
+        }
+
+        /// <summary>The gap may be smaller than the skin, and the edge farther to the side than the radius.</summary>
+        [Test]
+        public void StandingOnEdge_CloserThanSkin_IsSupported([Values(0.05f, 0.045f, 0.043f, 0.04f, 0.035f)] float above, [Values] bool convexMesh, [Values] bool lowCeiling)
+        {
+            const float SmallRadius = 0.3f;
+            GameObject block = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            SceneManager.MoveGameObjectToScene(block, Scene);
+            block.transform.position = new(-5f, -0.5f, 0f);
+            block.transform.localScale = new(10f, 1f, 10f);
+
+            if (convexMesh)
+            {
+                Object.DestroyImmediate(block.GetComponent<Collider>());
+                block.AddComponent<MeshCollider>().convex = true;
+            }
+
+            if (lowCeiling)
+            {
+                CreateBox(new(0f, above + 1.5f + 0.007f + 0.5f, 0f), new(4f, 1f, 4f));
+            }
+
+            Physics.SyncTransforms();
+            KinematicMotor motor = new(PhysicsScene, SmallRadius, 1.8f, new(SmallRadius + 1e-3f, above + 0.6f, 0f));
+
+            Assert.IsNotNull(motor.FindSupportAfterCarry(null, DeltaTime, out _));
+        }
+
+        /// <summary>The transform of a body that moved in this tick is still behind, the queries see the body.</summary>
+        [Test]
+        public void StandingOnEdge_OfMovedBody_IsSupported()
+        {
+            const float SmallRadius = 0.3f;
+            BoxCollider box = CreateBox(new(-5f, -2.5f, 0f), new(10f, 1f, 10f));
+            Rigidbody body = box.gameObject.AddComponent<Rigidbody>();
+            body.isKinematic = true;
+            body.position += Vector3.up * 2f;
+            KinematicMotor motor = new(PhysicsScene, SmallRadius, 1.8f, new(SmallRadius + 1e-3f, 0.64f, 0f));
+
+            Assert.AreSame(box, motor.FindSupportAfterCarry(null, DeltaTime, out _));
+        }
+
+        /// <summary>Almost past the edge. Where the snap ends, the support check has to find the edge again.</summary>
+        [Test]
+        public void GrazingEdge_IsSnappedTo_AndSupports([Values(0.3041f, 0.3044f, 0.3047f)] float past)
+        {
+            const float SmallRadius = 0.3f;
+            const float Step = 0.08f;
+            CreateBox(new(-5f, -0.5f, 0f), new(10f, 1f, 10f));
+            KinematicMotor motor = new(PhysicsScene, SmallRadius, 1.8f, RestingAt(past - Step));
+
+            MovementResult result = motor.Move(new MovementRequest { SelfVelocity = new(Step / DeltaTime, 0f, 0f) }, DeltaTime);
+
+            TestAssert.AreEqual(RestingAt(past), motor.Position, "position", 1e-3f);
+            Assert.IsNotNull(result.Support);
+
+            static Vector3 RestingAt(float x)
+            {
+                float reach = SmallRadius + KinematicMotor.Skin;
+                return new(x, Mathf.Sqrt(reach * reach - x * x) + 0.6f, 0f);
+            }
+        }
+
+        [Test]
+        public void SunkIntoFloor_IsSupported()
+        {
+            CreateFloor();
+            KinematicMotor motor = CreateMotor(Standing + Vector3.down * (Radius + 0.1f));
+
+            Assert.IsNotNull(motor.FindSupportAfterCarry(null, DeltaTime, out Vector3 normal));
+            TestAssert.AreEqual(Vector3.up, normal, "normal");
+        }
+
+        /// <summary>Down there the edge would be higher above the foot than a step, so nothing would hold the character.</summary>
+        [Test]
+        public void EdgeHigherThanAStepAfterSnap_IsNotSnappedTo([Values(0.4f, 0.42f, 0.45f)] float past, [Values("nothing", "floor", "strip", "molding")] string below)
+        {
+            CreateBox(new(-5f, -0.5f, 0f), new(10f, 1f, 10f));
+
+            if (below is "floor" or "molding")
+            {
+                // In reach below the foot, but the edge is no step above it.
+                CreateBox(new(0f, -1.1f, 0f), new(20f, 1f, 10f));
+            }
+
+            if (below is "strip" or "molding")
+            {
+                // A step below the edge, but too narrow for a tread.
+                CreateBox(new(0.02f, -0.35f, 0f), new(0.04f, 0.1f, 10f));
+            }
+
+            float reach = Radius + KinematicMotor.Skin;
+            float above = Mathf.Sqrt(reach * reach - past * past);
+            Vector3 start = new(past, above + Height * 0.5f - Radius, 0f);
+            KinematicMotor motor = CreateMotor(start);
+
+            MovementResult result = motor.Move(new MovementRequest { SelfVelocity = new(4f, 0f, 0f) }, DeltaTime);
+
+            TestAssert.AreEqual(start + Vector3.right * 0.08f, motor.Position, "position");
+            Assert.IsNull(result.Support);
+        }
+
+        /// <summary>The fall ends on the edge that then carries the character, it does not slide off that edge first.</summary>
+        [Test]
+        public void FallOntoSteepStairs_DoesNotSlideSideways([Values(0.2f, 0.3f)] float rise)
+        {
+            for (int i = -10; i < 20; i++)
+            {
+                CreateBox(new(i * 0.3f + 0.15f, -i * rise - 5f, 0f), new(0.3f, 10f, 10f));
+            }
+
+            for (int i = 0; i < 150; i++)
+            {
+                float x = i * 0.002f;
+                MovementSimulation simulation = new(CreateMotor(new(x, 3f, 0f)), Vector3.down * 20f);
+
+                for (int tick = 0; tick < 60; tick++)
+                {
+                    simulation.Simulate(DeltaTime);
+                }
+
+                Assert.IsTrue(simulation.IsGrounded, $"from {x}");
+                Assert.AreEqual(x, simulation.Position.x, 1e-3f);
+            }
+        }
+
+        [Test]
+        public void SteepStairs_AreDescended_WithoutLosingSupport([Values(0.2f, 0.25f, 0.28f, 0.3f)] float rise, [Values(0.3f, 0.4f, 0.5f)] float radius, [Values] bool sprint)
+        {
+            for (int i = -10; i < 40; i++)
+            {
+                CreateBox(new(i * 0.3f + 0.15f, -Mathf.Max(0, i) * rise - 5f, 0f), new(0.3f, 10f, 10f));
+            }
+
+            for (int i = 0; i < 40; i++)
+            {
+                float start = -1f - i * 0.0131f;
+                MovementSimulation simulation = new(new(PhysicsScene, radius, 1.8f, new(start, 0.905f, 0f)), Vector3.down * 20f);
+
+                for (int tick = 0; tick < 200; tick++)
+                {
+                    simulation.Simulate(DeltaTime, new() { Move = Vector3.right, Sprint = sprint });
+
+                    if (simulation.Position.x > 10f)
+                    {
+                        break;
+                    }
+
+                    Assert.IsTrue(simulation.IsGrounded, $"from {start} at {simulation.Position.x}");
+                }
+
+                Assert.Greater(simulation.Position.x, 10f, $"from {start}");
+            }
+        }
+
         [Test]
         public void UpwardVelocity_LeavesGround_WithoutSnappingBack()
         {
@@ -489,7 +670,7 @@ namespace ThanhDV.CharacterMovement.Tests
         /// </summary>
         [Test]
         public void FootOfSteepSlope_IsSupportedByTheFloor(
-            [Values(0.0008f, 0.00025f)] float slopeGap, [Values(0f, 0.004f)] float floorDrop, [Values] bool sidewaysUp)
+            [Values(0.0008f, 0.00025f)] float slopeGap, [Values(0f, 0.004f, 0.02f)] float floorDrop, [Values] bool sidewaysUp)
         {
             Quaternion world = sidewaysUp ? Quaternion.Euler(0f, 0f, -90f) : Quaternion.identity;
             Vector3 position = world * new Vector3(0f, Standing.y + 0.00025f, 0f);
@@ -501,8 +682,8 @@ namespace ThanhDV.CharacterMovement.Tests
 
             Collider support = motor.FindSupportAfterCarry(null, DeltaTime, out Vector3 normal);
 
-            // Further down the floor is out of reach: the slope stops the character before it gets there.
-            Assert.AreSame(floorDrop > 0f ? null : floor, support);
+            // As near as a floor has to be without the slope. Further down the slope stops the character before it gets there.
+            Assert.AreSame(floorDrop > 0.01f ? null : floor, support);
             TestAssert.AreEqual(position, motor.Position, "position");
 
             if (support != null)
@@ -1019,7 +1200,8 @@ namespace ThanhDV.CharacterMovement.Tests
 
         [TestCase(0f)]
         [TestCase(0.004f)]
-        public void SnapBesideSteepSlope_StopsAtTheSlope(float extraDrop)
+        [TestCase(0.1f)]
+        public void SnapBesideSteepSlope_ReachesTheFloor_PastTheSlope(float extraDrop)
         {
             const float Drop = 0.1f;
             Vector3 start = Standing + new Vector3(0f, Drop + 0.00025f, -1f);
@@ -1034,10 +1216,12 @@ namespace ThanhDV.CharacterMovement.Tests
 
             MovementResult result = motor.Move(new() { SelfVelocity = Vector3.forward / DeltaTime }, DeltaTime);
 
-            // The slope leaves room for exactly this drop. A floor further down is not reached, so there is no snap.
-            bool reachesFloor = extraDrop == 0f;
-            Assert.AreSame(reachesFloor ? floor : null, result.Support);
-            TestAssert.AreEqual(start + Vector3.forward - Vector3.up * (reachesFloor ? Drop : 0f), motor.Position, "position");
+            // The slope leaves room for exactly this drop. A floor further down takes a move that leads a little away from it.
+            Vector3 moved = motor.Position - start;
+            float aside = extraDrop / Mathf.Tan(57f * Mathf.Deg2Rad);
+            Assert.AreSame(floor, result.Support);
+            Assert.AreEqual(-Drop - extraDrop, moved.y, 5e-4f);
+            Assert.That(-moved.x, Is.InRange(aside - 5e-4f, aside + KinematicMotor.Skin + 5e-4f));
         }
 
         [Test]
