@@ -1,0 +1,281 @@
+using System.Collections;
+using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
+
+namespace ThanhDV.CharacterMovement.Tests
+{
+    /// <summary>Runs in the default physics scene, because only that one is stepped by FixedUpdate.</summary>
+    public class CharacterMoverTests
+    {
+        private static readonly Vector3 Origin = new(300f, 0f, 300f);
+        private GameObject floor;
+        private CharacterMover mover;
+
+        [SetUp]
+        public void CreateCharacter()
+        {
+            floor = new GameObject("Floor");
+            floor.transform.position = Origin + new Vector3(0f, -0.5f, 0f);
+            floor.AddComponent<BoxCollider>().size = new(100f, 1f, 100f);
+
+            // Pivot at the feet, as usual for characters.
+            GameObject go = new("Character");
+            go.SetActive(false);
+            go.transform.position = Origin;
+            CapsuleCollider capsule = go.AddComponent<CapsuleCollider>();
+            capsule.height = 2f;
+            capsule.radius = 0.5f;
+            capsule.center = new(0f, 1f, 0f);
+            mover = go.AddComponent<CharacterMover>();
+            go.SetActive(true);
+            Physics.SyncTransforms();
+        }
+
+        [TearDown]
+        public void DestroyCharacter()
+        {
+            Object.Destroy(mover.gameObject);
+            Object.Destroy(floor);
+        }
+
+        private static IEnumerator WaitTicks(int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                yield return new WaitForFixedUpdate();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Walks_WithoutHittingItsOwnCollider()
+        {
+            yield return WaitTicks(3);
+            Assert.IsTrue(mover.IsGrounded);
+            mover.MoveInput = Vector3.right;
+
+            yield return WaitTicks(50);
+
+            Vector3 moved = mover.GetComponent<Rigidbody>().position - Origin;
+            Assert.AreEqual(4f, mover.Velocity.x, 1e-3f);
+            Assert.That(moved.x, Is.InRange(3.5f, 4f));
+            Assert.AreEqual(KinematicMotor.Skin, moved.y, 1e-3f, "feet on the floor");
+        }
+
+        [UnityTest]
+        public IEnumerator Jump_IsConsumedOnce()
+        {
+            yield return WaitTicks(3);
+            mover.Jump();
+            yield return WaitTicks(2);
+            Assert.IsFalse(mover.IsGrounded);
+
+            yield return WaitTicks(60);
+
+            Assert.IsTrue(mover.IsGrounded, "must land and stay");
+        }
+
+        [UnityTest]
+        public IEnumerator Teleport_MovesPivot_AndStaysThere()
+        {
+            yield return WaitTicks(3);
+            mover.MoveInput = Vector3.right;
+            yield return WaitTicks(10);
+            mover.MoveInput = Vector3.zero;
+            Vector3 target = Origin + new Vector3(-20f, 0.01f, 5f);
+
+            mover.Teleport(target);
+            TestAssert.AreEqual(target, mover.transform.position, "immediately", 1e-3f);
+            yield return WaitTicks(5);
+
+            TestAssert.AreEqual(target, mover.GetComponent<Rigidbody>().position, "after ticks", 0.02f);
+            Assert.IsTrue(mover.IsGrounded);
+        }
+
+        [UnityTest]
+        public IEnumerator DisabledMover_DoesNotBankAcceleration()
+        {
+            yield return WaitTicks(3);
+            mover.enabled = false;
+            Vector3 wind = Vector3.right * 58.23547f;
+            for (int i = 0; i < 50; i++)
+            {
+                mover.AddAcceleration(wind);
+            }
+            mover.enabled = true;
+
+            yield return WaitTicks(1);
+
+            Assert.AreEqual(0f, mover.Velocity.x, 1e-3f);
+        }
+
+        [UnityTest]
+        public IEnumerator CompoundBody_DoesNotHitItsOwnChildCollider()
+        {
+            yield return WaitTicks(3);
+            GameObject child = new("Compound shape");
+            child.transform.SetParent(mover.transform, false);
+            child.transform.localPosition = new(0.62f, 1f, 0f);
+            child.AddComponent<BoxCollider>().size = new(0.2f, 4f, 1f);
+            Physics.SyncTransforms();
+
+            mover.BeginPhase(new VelocityPhase(Vector3.right, 25f, GravityMode.Ignore, false));
+            yield return WaitTicks(1);
+
+            Assert.AreEqual(25f, mover.Velocity.x, 1e-3f);
+        }
+
+        [UnityTest]
+        public IEnumerator Teleport_InvalidatesThePreviousSupportImmediately()
+        {
+            yield return WaitTicks(3);
+            Assert.IsNotNull(mover.LastResult.Support);
+
+            mover.Teleport(Origin + Vector3.up * 10f);
+
+            Assert.IsFalse(mover.IsGrounded);
+            Assert.IsNull(mover.LastResult.Support);
+            Assert.AreEqual(Vector3.zero, mover.LastResult.ActualDisplacement);
+        }
+
+        [UnityTest]
+        public IEnumerator Reenabling_StartsAtRest_WhereTheObjectIsNow()
+        {
+            yield return WaitTicks(3);
+            mover.MoveInput = Vector3.right;
+            yield return WaitTicks(10);
+            mover.MoveInput = Vector3.zero;
+            mover.enabled = false;
+            Vector3 target = Origin + new Vector3(-20f, 0.01f, 5f);
+            mover.transform.position = target;
+            yield return WaitTicks(3);
+
+            mover.enabled = true;
+            yield return WaitTicks(3);
+
+            TestAssert.AreEqual(target, mover.GetComponent<Rigidbody>().position, "position", 0.02f);
+            TestAssert.AreEqual(Vector3.zero, mover.Velocity, "velocity");
+        }
+
+        [Test]
+        public void SidewaysCapsule_IsReported()
+        {
+            GameObject go = new("Sideways");
+            go.AddComponent<CapsuleCollider>().direction = 0;
+            LogAssert.Expect(LogType.Error, "CharacterMover needs a capsule along the Y axis.");
+
+            go.AddComponent<CharacterMover>();
+
+            Object.Destroy(go);
+        }
+
+        [UnityTest]
+        public IEnumerator Teleport_IsNotInterpolated()
+        {
+            yield return WaitTicks(3);
+            mover.MoveInput = Vector3.right;
+            yield return WaitTicks(20);
+            Vector3 target = Origin + new Vector3(-30f, 0.01f, 0f);
+
+            // Several tries, because frames and ticks line up differently each time.
+            for (int i = 0; i < 10; i++)
+            {
+                yield return null;
+                mover.Teleport(i % 2 == 0 ? target : Origin);
+                yield return null;
+                TestAssert.AreEqual(i % 2 == 0 ? target : Origin, mover.transform.position, "drawn position", 0.5f);
+            }
+        }
+
+        private CharacterMover CreatePeer(Vector3 offset)
+        {
+            GameObject go = new("Peer");
+            go.SetActive(false);
+            go.transform.position = Origin + offset;
+            CapsuleCollider capsule = go.AddComponent<CapsuleCollider>();
+            capsule.height = 2f;
+            capsule.radius = 0.5f;
+            capsule.center = new(0f, 1f, 0f);
+            CharacterMover peer = go.AddComponent<CharacterMover>();
+            go.SetActive(true);
+            Physics.SyncTransforms();
+            return peer;
+        }
+
+        [UnityTest]
+        public IEnumerator OpposingMovers_StaySeparated_AndDoNotJitter([Values(7f, 18f)] float speed)
+        {
+            CharacterMover peer = CreatePeer(new(3f, 0f, 0f));
+            Rigidbody left = mover.GetComponent<Rigidbody>();
+            Rigidbody right = peer.GetComponent<Rigidbody>();
+            yield return WaitTicks(3);
+            mover.BeginPhase(new VelocityPhase(Vector3.right, speed, GravityMode.Ignore, false));
+            peer.BeginPhase(new VelocityPhase(Vector3.left, speed, GravityMode.Ignore, false));
+
+            for (int i = 0; i < 30; i++)
+            {
+                float before = left.position.x;
+                yield return WaitTicks(1);
+                Assert.Greater(right.position.x - left.position.x, 0.999f, $"tick {i}");
+
+                if (i > 20)
+                {
+                    Assert.AreEqual(before, left.position.x, 1e-3f, "must stand still once they touch");
+                }
+            }
+
+            Object.Destroy(peer.gameObject);
+        }
+
+        [UnityTest]
+        public IEnumerator Movement_IsInterpolated_BetweenTicks()
+        {
+            mover.MoveInput = Vector3.right;
+            yield return WaitTicks(20);
+            yield return null; // Right after a tick the transform is at the tick pose, ahead of what is drawn.
+
+            for (int i = 0; i < 100; i++)
+            {
+                float before = mover.transform.position.x;
+                yield return null;
+                Assert.Greater(mover.transform.position.x, before, $"frame {i}");
+            }
+        }
+
+        [DefaultExecutionOrder(100)]
+        private sealed class LocalPhysicsStep : MonoBehaviour
+        {
+            public float SteppedTo;
+
+            private void FixedUpdate()
+            {
+                gameObject.scene.GetPhysicsScene().Simulate(Time.fixedDeltaTime);
+                SteppedTo = GetComponent<Rigidbody>().position.x;
+            }
+        }
+
+        /// <summary>The scene with its own physics steps from a FixedUpdate. No move may be half done by then.</summary>
+        [UnityTest]
+        public IEnumerator LocalPhysicsScene_NeverSeesAHalfDoneMove()
+        {
+            Scene scene = SceneManager.CreateScene("LocalPhysics", new CreateSceneParameters(LocalPhysicsMode.Physics3D));
+            GameObject go = new("Local");
+            SceneManager.MoveGameObjectToScene(go, scene);
+            CharacterMover local = go.AddComponent<CharacterMover>();
+            LocalPhysicsStep step = go.AddComponent<LocalPhysicsStep>();
+            local.BeginPhase(new VelocityPhase(Vector3.right, 10f, GravityMode.Ignore, false));
+            yield return WaitTicks(2);
+
+            for (int i = 0; i < 5; i++)
+            {
+                float before = step.SteppedTo;
+                yield return WaitTicks(1);
+                Assert.AreEqual(0.2f, step.SteppedTo - before, 1e-3f, "one step per tick");
+                Assert.AreEqual(step.SteppedTo, go.GetComponent<Rigidbody>().position.x, 1e-3f, "not taken back afterwards");
+            }
+
+            yield return SceneManager.UnloadSceneAsync(scene);
+        }
+    }
+}

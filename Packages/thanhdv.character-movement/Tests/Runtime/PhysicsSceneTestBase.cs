@@ -29,11 +29,11 @@ namespace ThanhDV.CharacterMovement.Tests
             }
         }
 
-        protected BoxCollider CreateBox(Vector3 center, Vector3 size)
+        protected BoxCollider CreateBox(Vector3 center, Vector3 size, Quaternion? rotation = null)
         {
             GameObject go = new("Box");
             SceneManager.MoveGameObjectToScene(go, Scene);
-            go.transform.position = center;
+            go.transform.SetPositionAndRotation(center, rotation ?? Quaternion.identity);
 
             BoxCollider box = go.AddComponent<BoxCollider>();
             box.size = size;
