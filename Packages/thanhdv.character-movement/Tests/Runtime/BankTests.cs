@@ -28,13 +28,13 @@ namespace ThanhDV.CharacterMovement.Tests
             resources.Clear();
         }
 
-        private void CreateStairs(float rise = Rise)
+        private void CreateStairs(float rise = Rise, float tread = Tread, int count = 60)
         {
             CreateBox(new(-10f, -2f, 0f), new(20f, 4f, 10f));
 
-            for (int i = 0; i < 60; i++)
+            for (int i = 0; i < count; i++)
             {
-                CreateBox(new((i + 0.5f) * Tread, -rise * (i + 1) - 2f, 0f), new(Tread, 4f, 10f));
+                CreateBox(new((i + 0.5f) * tread, -rise * (i + 1) - 2f, 0f), new(tread, 4f, 10f));
             }
         }
 
@@ -220,6 +220,170 @@ namespace ThanhDV.CharacterMovement.Tests
             CreateBank(angle, StairGrade);
 
             AssertFollowsGround(heading, sprint);
+        }
+
+        /// <summary>On steep stairs a wide capsule rests on an edge several treads above the one below its middle.</summary>
+        [Test]
+        public void SteepStairs_AreDescended_WithoutAPush(
+            [Values("0.2 0.222 0.4 0.3 30", "0.2 0.222 0.4 0.3 50", "0.2 0.222 0.4 0.3 120", "0.22 0.245 0.4 0.3 30", "0.18 0.2 0.4 0.3 60", "0.25 0.245 0.5 0.35 50", "0.31 0.245 0.3 0.3 30", "0.17 0.2 0.3 0.3 50", "0.19 0.175 0.43 0.4 103")] string stairs,
+            [Values(52f, 60f, 75f)] float angle,
+            [Values(0f, 25f, 45f)] float heading,
+            [Values] bool sprint)
+        {
+            float[] values = System.Array.ConvertAll(stairs.Split(' '), value => float.Parse(value, System.Globalization.CultureInfo.InvariantCulture));
+            (float tread, float rise, float radius, float stepHeight, float rate) = (values[0], values[1], values[2], values[3], values[4]);
+            CreateStairs(rise, tread);
+            CreateBank(angle, -rise / tread);
+
+            AssertDescends(heading, rate, sprint, radius, stepHeight);
+        }
+
+        /// <summary>Six walks that start a little apart. They keep the ground and get ahead as far as on an open floor, and nothing pushes them.</summary>
+        private void AssertDescends(float heading, float rate, bool sprint, float radius = Radius, float stepHeight = 0.3f, float maxPush = MaxPush, float progress = 0.95f)
+        {
+            Collider[] hits = new Collider[1];
+            Vector3 inside = Vector3.up * (Height * 0.5f - radius);
+
+            for (int start = 0; start < 6; start++)
+            {
+                Vector3 position = new(-1.2f - start * 0.057f, Height * 0.5f + KinematicMotor.Skin, -0.4f);
+                MovementSimulation simulation = new(new(PhysicsScene, radius, Height, position, new() { StepHeight = stepHeight }), Gravity);
+                float speed = 0f;
+                float free = 0f;
+
+                for (int tick = 0; tick < rate * 1.2f; tick++)
+                {
+                    float z = simulation.Position.z;
+                    speed = Mathf.Min(speed + 50f / rate, sprint ? 7f : 4f);
+                    free += speed / rate;
+
+                    simulation.Simulate(1f / rate, new() { Move = Heading(heading), Sprint = sprint });
+
+                    string where = $"start {start}, tick {tick}, at {simulation.Position:F3}";
+                    Assert.IsTrue(simulation.IsGrounded, where);
+                    Assert.Greater(simulation.Position.z - z, -maxPush, where);
+                    Assert.AreEqual(0, PhysicsScene.OverlapCapsule(simulation.Position - inside, simulation.Position + inside, radius - 1e-3f, hits, ~0, QueryTriggerInteraction.Ignore), where);
+                }
+
+                Assert.Greater(simulation.Position.x, position.x + progress * free * Mathf.Cos(heading * Mathf.Deg2Rad), $"start {start}: does not get ahead");
+            }
+        }
+
+        /// <summary>The treads end in the air before they reach the bank. The capsule rests on their ends.</summary>
+        [Test]
+        public void Stairs_ThatEndBesideTheBank_AreDescended_WithoutAPush(
+            [Values("0.6", "0.7", "0.8 0.6", "0.6 1.5", "1.5 1.5 0.7")] string ends, [Values(60f, 75f)] float angle, [Values(15f, 45f)] float heading, [Values(30f, 50f, 120f)] float rate)
+        {
+            float[] z = System.Array.ConvertAll(ends.Split(' '), value => float.Parse(value, System.Globalization.CultureInfo.InvariantCulture));
+            CreateBox(new(-10f, -2f, 0f), new(20f, 4f, 10f));
+
+            for (int i = 0; i < 60; i++)
+            {
+                CreateBox(new((i + 0.5f) * Tread, -Rise * (i + 1) - 2f, z[i % z.Length] - 5f), new(Tread, 4f, 10f));
+            }
+
+            CreateBank(angle, StairGrade);
+
+            // Where the treads end is only seen when the rays reach them, so the guide comes late where that differs.
+            AssertDescends(heading, rate, true, maxPush: z.Length > 1 ? 0.015f : MaxPush);
+        }
+
+        /// <summary>As high as a sloped kerb: rays level with the capsule pass over it, since it leads down with the stairs.</summary>
+        [Test]
+        public void Stairs_BesideALowBank_AreDescended_WithoutAPush([Values(0.25f, 0.4f)] float height, [Values(52f, 60f, 75f)] float angle, [Values(0f, 15f)] float heading, [Values(30f, 50f, 120f)] float rate)
+        {
+            CreateStairs();
+            Vector3 normal = GetBankNormal(angle, StairGrade, out Vector3 along);
+            Vector3 foot = Vector3.forward;
+            Vector3 top = foot + new Vector3(0f, height, height * normal.y / -normal.z);
+            Vector3 back = top + Vector3.forward * 5f;
+            CreateMesh(
+                new[] { foot - along * 5f, foot + along * 40f, top + along * 40f, top - along * 5f, back + along * 40f, back - along * 5f },
+                new[] { 0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2, 3, 2, 4, 3, 4, 5, 3, 4, 2, 3, 5, 4 });
+
+            // The steep low one is walked over, which takes a little of the speed.
+            AssertDescends(heading, rate, true, progress: height < 0.3f && angle > 70f ? 0.94f : 0.95f);
+        }
+
+        /// <summary>A gap in the floor beside a bank, so narrow that the round bottom hardly sinks into it.</summary>
+        [Test]
+        public void Notch_BesideABank_IsNotSteeredAround([Values(0f, 10f, 25f, 40f, -10f, -25f, -40f)] float slope, [Values(0.06f, 0.1f)] float width, [Values(30f, 50f, 120f)] float rate, [Values] bool hasSides)
+        {
+            Quaternion rotation = Quaternion.AngleAxis(slope, Vector3.forward);
+            Vector3 normal = rotation * Quaternion.AngleAxis(-60f, Vector3.right) * Vector3.up;
+
+            void Create(float from, float to, float end)
+            {
+                CreateBox(rotation * new Vector3((from + to) * 0.5f, -0.5f, end - 2f), new(to - from, 1f, 4f), rotation);
+            }
+
+            void CreateTop(float from, float to, float end)
+            {
+                CreateMesh(new[] { rotation * new Vector3(from, 0f, end - 4f), rotation * new Vector3(from, 0f, end), rotation * new Vector3(to, 0f, end), rotation * new Vector3(to, 0f, end - 4f) }, new[] { 0, 1, 2, 0, 2, 3 });
+            }
+
+            System.Action<float, float, float> createWide = hasSides ? Create : CreateTop;
+            createWide(-10f, 0f, 2f);
+            Create(0f, width, 0f);
+            createWide(width, 10f, 2f);
+            CreateBox(Vector3.forward * 0.6f - normal * 0.25f, new(20f, 0.5f, 8f), Quaternion.LookRotation(Vector3.Cross(rotation * Vector3.right, normal), normal));
+
+            for (int start = 0; start < 6; start++)
+            {
+                float x = -1.2f - start * 0.057f;
+                float y = x * Mathf.Tan(slope * Mathf.Deg2Rad) + (Radius + KinematicMotor.Skin) / Mathf.Cos(slope * Mathf.Deg2Rad) + Height * 0.5f - Radius;
+                MovementSimulation simulation = new(new(PhysicsScene, Radius, Height, new(x, y, 0.3f)), Gravity);
+
+                for (int tick = 0; tick < 0.5f * rate; tick++)
+                {
+                    simulation.Simulate(1f / rate, new() { Move = Vector3.right, Sprint = true });
+                    Assert.AreEqual(0.3f, simulation.Position.z, 1e-3f, $"start {start}, tick {tick}, at {simulation.Position:F3}");
+                    Assert.IsTrue(simulation.IsGrounded, $"start {start}, tick {tick}, at {simulation.Position:F3}");
+                }
+            }
+        }
+
+        /// <summary>Up a step the capsule gets away from the bank by itself.</summary>
+        [Test]
+        public void StepUp_BesideABank_IsNotSteered([Values(0.1f, 0.15f, 0.29f)] float rise)
+        {
+            CreateBox(new(-10f, -0.5f, 0f), new(20.4f, 1f, 20f));
+            CreateBox(new(10.2f, rise - 0.5f, 0f), new(20f, 1f, 20f));
+            CreateBank(60f, 0f);
+            MovementSimulation simulation = CreateStanding(-0.4f, 0.4f);
+
+            for (int tick = 0; GetGapToBank(simulation.Position, 60f, 0f) > 0.09f; tick++)
+            {
+                Vector3 before = simulation.Position;
+                simulation.Simulate(DeltaTime, new() { Move = Heading(30f) });
+                Vector3 way = Vector3.ProjectOnPlane(simulation.Position - before, Vector3.up);
+                Assert.Less(Vector3.Angle(Heading(30f), way), 0.5f, $"tick {tick}, at {simulation.Position:F3}");
+            }
+        }
+
+        /// <summary>The bank goes on, the stairs do not: past their last edge there is nothing to keep to.</summary>
+        [Test]
+        public void SteepStairs_ThatEnd_AreLeft([Values(1, 2, 3, 5, 8)] int count, [Values(30f, 60f)] float rate, [Values(0f, 25f)] float heading, [Values] bool withBank)
+        {
+            const float SteepTread = 0.17f;
+            const float SteepRise = 0.2f;
+            CreateStairs(SteepRise, SteepTread, count);
+
+            if (withBank)
+            {
+                CreateBank(60f, -SteepRise / SteepTread);
+            }
+
+            MovementSimulation simulation = new(new(PhysicsScene, Radius, Height, new(-1.2f, Height * 0.5f + KinematicMotor.Skin, -0.4f)), Gravity);
+            float end = count * SteepTread + Radius + KinematicMotor.Skin;
+
+            for (int tick = 0; tick < rate; tick++)
+            {
+                simulation.Simulate(1f / rate, new() { Move = Heading(heading), Sprint = true });
+                Assert.IsFalse(simulation.IsGrounded && simulation.Position.x > end, $"tick {tick}, at {simulation.Position:F3}");
+            }
+
+            Assert.Greater(simulation.Position.x, end, "setup: passes the edge");
         }
 
         [Test]

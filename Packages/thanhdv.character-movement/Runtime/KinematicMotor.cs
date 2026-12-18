@@ -38,19 +38,30 @@ namespace ThanhDV.CharacterMovement
         private const float MinTreadDepth = 0.1f;
         private const float MinMove = 1e-7f;
 
-        /// <summary>How far one snap onto the ground may move the character sideways along a steep slope.</summary>
-        private const float MaxSnapSlide = 0.035f;
         private const float PlaneTolerance = 1e-5f;
         private const float MinStepProgress = 1e-4f;
 
         /// <summary>How far ground ahead may be off the plane of the present ground and still count as the same slope.</summary>
         private const float EvenTolerance = 2e-3f;
 
+        /// <summary>
+        /// How far the look ahead past a steep bank leads at least, how closely it samples the floor there, and how closely the
+        /// height at which the capsule rests on that floor. A tread must not slip through between two samples of the floor.
+        /// </summary>
+        private const float MinLookAhead = 0.65f;
+        private const float FloorStride = MinTreadDepth;
+        private const float RestStride = 0.04f;
+        private const float MaxTurn = 135f * Mathf.Deg2Rad;
+
+        /// <summary>How close a bank must be, apart from the move itself, before the look ahead pays attention to it.</summary>
+        private const float BankReach = 0.15f;
+
         private const float ObstructionTolerance = 0.01f;
 
         /// <summary>Slope, as a sine, from which on a trough leads down. Less may be rounding error.</summary>
         private const float MinDescent = 1e-3f;
         private const int MaxSlideIterations = 6;
+        private const int MaxStepAttempts = 3;
 
         /// <summary>How deep inside a wall an edge may lie and still count as flush with it. Only for rounding errors.</summary>
         private const float EdgeTolerance = 1e-4f;
@@ -67,11 +78,19 @@ namespace ThanhDV.CharacterMovement
         private readonly Vector3 capOffset;
         private readonly Vector3[] planes = new Vector3[MaxSlideIterations];
         private readonly Vector3[] snapPlanes = new Vector3[MaxSlideIterations];
-        private readonly Vector3[] trail = new Vector3[12];
+        private readonly Bank[] banks = new Bank[8];
+        private readonly FloorPoint[] route = new FloorPoint[16];
+        private readonly FloorEdge[] edges = new FloorEdge[16];
         private Collider[] overlaps = new Collider[16];
         private RaycastHit[] hits = new RaycastHit[16];
         private RaycastHit[] rayHits = new RaycastHit[16];
         private int planeCount;
+        private int bankCount;
+        private int routeCount;
+        private int edgeCount;
+
+        // Of the floor that is looked at.
+        private FloorEnd end;
 
         // Valid during Move only.
         private Vector3 trackedIntent;
@@ -81,6 +100,36 @@ namespace ThanhDV.CharacterMovement
         private bool stopsOnContact;
         private bool grounded;
         private Vector3 groundNormal;
+
+        // From the foot to what it stands on. The round bottom hangs a little below an edge, the skin keeps it a little above a floor.
+        private float groundOffset;
+
+        // What is below one place, for as long as the world around cannot have changed: within one tick.
+        private bool isGroundKnown;
+        private bool knownSupport;
+        private Vector3 knownPlace;
+        private Contact knownGround;
+        private Vector3 knownNormal;
+        private bool isCarryKnown;
+        private bool knownCarryClear;
+
+        private Collider carrier;
+        private CarrierFilter carrierFilter;
+
+        /// <summary>
+        /// How far the character has got into steps on the platform, as the platform stands at the end. During the carry they do
+        /// not hold it. It is lifted onto them once the carry is done.
+        /// </summary>
+        private Vector3 intoStep;
+
+        /// <summary>How far the character has to be lifted to get over what it is in.</summary>
+        private float stepRaise;
+
+        /// <summary>Steps on the platform hold the character during the carry: they could not be climbed at once.</summary>
+        private bool stepsHold;
+        private Vector3 snapped;
+        private Vector3 settled;
+        private Vector3 recovered;
 
         public float Radius { get; }
         public float Height { get; }
@@ -95,6 +144,21 @@ namespace ThanhDV.CharacterMovement
         /// </summary>
         public Collider OwnCollider { get; set; }
 
+        /// <summary>Which colliders of the body that carries the character the queries leave out.</summary>
+        private enum CarrierFilter
+        {
+            None,
+
+            /// <summary>All of them: nothing on it comes closer while it takes the character along.</summary>
+            Whole,
+
+            /// <summary>All but the one that carries. The others stand at the end of their way already, and may be in the way here.</summary>
+            Mounted,
+
+            /// <summary>Everything else, and the collider that carries.</summary>
+            AllButMounted,
+        }
+
         private struct Contact
         {
             public Collider Collider;
@@ -102,6 +166,67 @@ namespace ThanhDV.CharacterMovement
             public float Distance;
             public Vector3 Point;
             public bool HasPoint;
+        }
+
+        /// <summary>A face too steep to stand on. Gap is how far the skin of the capsule is away from it at the start of the look ahead.</summary>
+        private struct Bank
+        {
+            public Vector3 Normal;
+            public Vector3 Out;
+            public float Level;
+            public float Upward;
+            public float Gap;
+
+            /// <summary>Length of the way up to which it counts.</summary>
+            public float End;
+
+            public readonly float GetGap(Vector3 place, float height)
+            {
+                return Gap + Vector3.Dot(Normal, place) + Upward * height;
+            }
+        }
+
+        private struct FloorPoint
+        {
+            public Vector3 Place;
+            public float Length;
+            public float Height;
+
+            /// <summary>How much higher than that the capsule rests on a slope, as the round touches it beside its lowest point.</summary>
+            public float Lift;
+
+            /// <summary>Where the floor changes to this height at once, or negative infinity when it leads here evenly from the last point.</summary>
+            public float Edge;
+
+            public FloorEnd End;
+        }
+
+        private struct FloorEdge
+        {
+            public Vector3 Place;
+            public Vector3 Outward;
+            public float Height;
+            public FloorEnd End;
+        }
+
+        /// <summary>Where a floor or an edge ends beside the way, or default where no end is known.</summary>
+        private struct FloorEnd
+        {
+            public Vector3 Place;
+            public Vector3 Out;
+            public bool IsKnown;
+
+            /// <summary>Radius of the cut through a round of that radius above the place, at the height of the end.</summary>
+            public readonly float GetReach(Vector3 place, float radius)
+            {
+                if (!IsKnown)
+                {
+                    return radius;
+                }
+
+                float beyond = Mathf.Clamp(Vector3.Dot(place - Place, Out), 0f, radius - Skin);
+                return Mathf.Sqrt(radius * radius - beyond * beyond);
+            }
         }
 
         public KinematicMotor(PhysicsScene physicsScene, float radius, float height, Vector3 position, KinematicMotorSettings settings = null)
@@ -142,6 +267,13 @@ namespace ThanhDV.CharacterMovement
 
         public MovementResult Move(in MovementRequest request, float deltaTime)
         {
+            ForgetPlace();
+            return MoveInSameTick(request, deltaTime);
+        }
+
+        /// <summary>Right after <see cref="FindSupportAfterCarry"/>, without the world changing in between.</summary>
+        internal MovementResult MoveInSameTick(in MovementRequest request, float deltaTime)
+        {
             if (deltaTime <= 0)
             {
                 throw new ArgumentOutOfRangeException(nameof(deltaTime), "Delta time must be positive.");
@@ -149,29 +281,59 @@ namespace ThanhDV.CharacterMovement
 
             Vector3 start = Position;
             Vector3[] carry = request.CarryDisplacements;
-            int substeps = carry == null || carry.Length == 0 ? 1 : carry.Length;
-            float substepTime = deltaTime / substeps;
 
             trackedIntent = request.TrackedIntent.normalized;
             resolvedVelocity = request.SelfVelocity;
             sideVelocity = request.SideVelocity;
             intentBlocked = false;
             stopsOnContact = request.StopsOnContact;
+            carrier = request.Carrier;
+            snapped = settled = recovered = Vector3.zero;
+            bool caught = false;
+            intoStep = Vector3.zero;
 
-            // A platform is already at its end pose, so it may overlap its rider until the carry is done.
-            // Only the overlap that this tick's movement will not clear is pushed out here. Vertical self velocity
-            // does not count: the ground cancels it.
-            Depenetrate(Sum(carry) + Vector3.ProjectOnPlane(request.SelfVelocity * deltaTime, Up));
-
-            for (int i = 0; i < substeps; i++)
+            if (carry == null || carry.Length == 0 || TryRideAlong(carry, request.CarrierTurn, deltaTime))
             {
-                Vector3 carryDisplacement = carry == null || carry.Length == 0 ? Vector3.zero : carry[i];
-                MoveSubstep(resolvedVelocity, carryDisplacement, substepTime);
+                Depenetrate(Vector3.ProjectOnPlane(request.SelfVelocity * deltaTime, Up));
+                MoveSubstep(resolvedVelocity, Vector3.zero, deltaTime);
+            }
+            else
+            {
+                Vector3 whole = Sum(carry);
+                bool hasMounted = carrier != null && carrier.attachedRigidbody != null;
+                carrierFilter = hasMounted ? CarrierFilter.Mounted : CarrierFilter.None;
+
+                // A platform is already at its end pose, so it may overlap its rider until the carry is done.
+                // Only the overlap that this tick's movement will not clear is pushed out here. Vertical self velocity
+                // does not count: the ground cancels it.
+                Depenetrate(whole + Vector3.ProjectOnPlane(request.SelfVelocity * deltaTime, Up));
+                Vector3 from = Position;
+                caught = !TryCarry(request, start, whole, hasMounted, deltaTime);
+
+                if (intoStep.magnitude > MinMove && !TryClimbMountedStep())
+                {
+                    // Several steps at once, or one that cannot be climbed after all. Then the character gets past the world without
+                    // them, and does this part of its walk when the platform has arrived.
+                    Vector3 left = intoStep;
+                    Position = from;
+                    resolvedVelocity = request.SelfVelocity;
+                    sideVelocity = request.SideVelocity;
+                    intentBlocked = false;
+                    snapped = settled = intoStep = Vector3.zero;
+                    carrierFilter = CarrierFilter.Mounted;
+                    stepsHold = true;
+                    caught = !TryCarry(request, start, whole, true, deltaTime);
+                    stepsHold = false;
+
+                    if (!caught)
+                    {
+                        MoveSubstep(left / deltaTime, Vector3.zero, deltaTime);
+                    }
+                }
             }
 
-            Depenetrate(Vector3.zero);
-
-            bool supported = FindGround(GroundTolerance, out Contact ground, out Vector3 supportNormal);
+            bool crushed = !Depenetrate(Vector3.zero) || caught;
+            bool supported = FindGround(out Contact ground, out Vector3 supportNormal);
 
             if (supported && !IsLeavingGround(resolvedVelocity, supportNormal))
             {
@@ -180,9 +342,448 @@ namespace ThanhDV.CharacterMovement
 
             // Not while rising: the simulation still needs the planes of this move then.
             bool rising = Vector3.Dot(resolvedVelocity, Up) > SpeedTolerance;
-            bool wedged = !supported && !rising && !CanDescend();
 
-            return new MovementResult(Position - start, resolvedVelocity, intentBlocked, supported ? ground.Collider : null, wedged, sideVelocity);
+            return new MovementResult
+            {
+                ActualDisplacement = Position - start,
+                ResolvedVelocity = resolvedVelocity,
+                IntentBlocked = intentBlocked,
+                Support = supported ? ground.Collider : null,
+                SupportNormal = supported ? supportNormal : Up,
+                Wedged = !supported && !rising && !CanDescend(),
+                Crushed = crushed,
+                ResolvedSideVelocity = sideVelocity,
+                Snap = snapped,
+                Settling = settled,
+                Recovery = recovered,
+            };
+        }
+
+        /// <summary>Moves the character with its platform while it walks. False when something mounted on the platform crushes it.</summary>
+        private bool TryCarry(in MovementRequest request, Vector3 start, Vector3 whole, bool hasMounted, float deltaTime)
+        {
+            Vector3[] carry = request.CarryDisplacements;
+            Vector3 carriedTo = start;
+            Vector3 place = GetPlaceAtEnd(start, start + whole, request.CarrierTurn);
+            Vector3 front = place;
+            bool isClear = true;
+
+            for (int i = 0; i < carry.Length; i++)
+            {
+                float toCome = request.CarrierTurn * (carry.Length - i - 1) / carry.Length;
+                Vector3 met = MoveSubstep(resolvedVelocity, carry[i], deltaTime / carry.Length, hasMounted ? place + GetRaiseInStep() : null, toCome);
+                carriedTo += carry[i];
+
+                if (hasMounted)
+                {
+                    isClear &= TryKeepClearOfMounted(place, front, carriedTo, start + whole, toCome, met, request.SelfVelocity);
+                    place = GetPlaceAtEnd(carriedTo, start + whole, toCome);
+                    front = place - intoStep;
+                }
+            }
+
+            carrierFilter = CarrierFilter.None;
+            return isClear;
+        }
+
+        /// <summary>
+        /// Where nothing is in the way of the carry, the character stays where it is on its platform. Then it is enough to move
+        /// it along and to let it walk there, where the platform already is. Moves nothing when it returns false.
+        /// </summary>
+        private bool TryRideAlong(Vector3[] carry, float turn, float deltaTime)
+        {
+            Vector3 start = Position;
+
+            if (!isCarryKnown)
+            {
+                knownCarryClear = IsWayClear(start, carry, Vector3.zero);
+                isCarryKnown = true;
+            }
+
+            if (!knownCarryClear)
+            {
+                return false;
+            }
+
+            Position += Sum(carry);
+
+            if (FindGround(out _, out groundNormal))
+            {
+                Vector3 selfMove = resolvedVelocity * deltaTime;
+
+                if (!IsLeavingGround(resolvedVelocity, groundNormal))
+                {
+                    selfMove = FollowGround(selfMove);
+                }
+
+                // Either way: both at once, as it really goes, and one after the other, as it is worked out from here on.
+                if (turn == 0f)
+                {
+                    selfMove = StopAtMounted(selfMove, Position, 0f, true, out _, out _);
+                }
+
+                if (selfMove.magnitude <= MinMove
+                    || (IsClear(Position, selfMove) && IsWayClear(start, carry, selfMove) && IsClearOfMounted(selfMove, turn, carry.Length)))
+                {
+                    return true;
+                }
+            }
+
+            Position = start;
+            return false;
+        }
+
+        private bool IsWayClear(Vector3 place, Vector3[] carry, Vector3 selfMove)
+        {
+            for (int i = 0; i < carry.Length; i++)
+            {
+                Vector3 step = carry[i] + selfMove / carry.Length;
+
+                if (!IsClear(place, step))
+                {
+                    return false;
+                }
+
+                place += step;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// What walls on the platform leave of the walk. What stands behind them is not in the way. They stand at the end of the
+        /// turn already, where the character has come from <paramref name="place"/>. The walk reaches the wall after that
+        /// <paramref name="share"/> of it, and leads on along it from there. A step leaves the walk as it is, see <see cref="intoStep"/>.
+        /// </summary>
+        private Vector3 StopAtMounted(Vector3 selfMove, Vector3 place, float turnToCome, bool onGround, out float share, out Vector3 normal)
+        {
+            float distance = selfMove.magnitude;
+            normal = Vector3.zero;
+            share = 1f;
+
+            if (carrier == null || carrier.attachedRigidbody == null || distance <= MinMove)
+            {
+                return selfMove;
+            }
+
+            CarrierFilter filter = carrierFilter;
+            carrierFilter = CarrierFilter.AllButMounted;
+
+            if (!IsFree(place, distance + Skin))
+            {
+                Quaternion turn = Quaternion.AngleAxis(turnToCome, Up);
+
+                bool isMet = FindMountedWall(place, turn * selfMove / distance, distance, onGround ? GrazingReach : Skin, onGround, out Contact step, out Contact met);
+                bool isHeld = stepsHold && step.Collider != null;
+
+                if (isMet || isHeld)
+                {
+                    met = isHeld ? step : met;
+                    normal = Quaternion.Inverse(turn) * met.Normal;
+                    share = met.Distance / distance;
+                    Vector3 rest = selfMove * (1f - share);
+                    rest = onGround ? FollowGround(Vector3.ProjectOnPlane(rest, FlattenObstruction(normal))) : Vector3.ProjectOnPlane(rest, normal);
+                    selfMove = selfMove * share + rest;
+                    normal = isHeld ? Vector3.zero : normal;
+                }
+            }
+
+            carrierFilter = filter;
+            return selfMove;
+        }
+
+        /// <summary>
+        /// What is mounted on the platform and stops a walk there, also behind or beside a step that the walk leads up.
+        /// <paramref name="step"/> is the first of those.
+        /// </summary>
+        private bool FindMountedWall(Vector3 place, Vector3 direction, float distance, float reach, bool onGround, out Contact step, out Contact wall)
+        {
+            step = wall = default;
+
+            for (int i = 0; i <= MaxStepAttempts && FindContact(place, direction, distance, out wall, reach); i++)
+            {
+                if (!onGround || !IsStep(place + direction * wall.Distance, wall))
+                {
+                    return true;
+                }
+
+                step = i == 0 ? wall : step;
+                place += Up * GetRaiseOver(place + direction * wall.Distance, wall, direction * (distance - wall.Distance));
+            }
+
+            return false;
+        }
+
+        /// <summary>The step on the platform that the way to a place leads into, straight or along a wall.</summary>
+        private bool FindMountedStep(Vector3 from, Vector3 to, out Vector3 at, out Contact step)
+        {
+            Vector3 way = to - from;
+            at = from;
+            step = default;
+            carrierFilter = CarrierFilter.AllButMounted;
+            bool isFound = false;
+
+            for (int i = 0; i < 2 && !isFound && way.magnitude > MinMove; i++)
+            {
+                Vector3 direction = way.normalized;
+
+                if (!FindContact(at, direction, way.magnitude, out step, GrazingReach))
+                {
+                    break;
+                }
+
+                at += direction * step.Distance;
+                isFound = IsStep(at, step);
+                way = Vector3.ProjectOnPlane(to - at, step.Normal);
+            }
+
+            carrierFilter = CarrierFilter.Mounted;
+            return isFound;
+        }
+
+        /// <summary>A character that is in a step on the platform meets walls there from above the step.</summary>
+        private Vector3 GetRaiseInStep()
+        {
+            return intoStep != Vector3.zero ? Up * stepRaise : Vector3.zero;
+        }
+
+        /// <summary>
+        /// No more than a walk needs to get up a step or a ramp: higher up, something may be in the way that the character passes
+        /// below. Without a walk, right up onto the step.
+        /// </summary>
+        private float GetRaiseOver(Vector3 place, in Contact step, Vector3 walk)
+        {
+            float slope = Vector3.Dot(step.Normal, Up);
+
+            if (IsWalkable(step.Normal))
+            {
+                return Mathf.Max(0f, -Vector3.Dot(walk, step.Normal) / slope) + Skin;
+            }
+
+            if (!step.HasPoint || slope <= PlaneTolerance)
+            {
+                // Below its round bottom, the character cannot see the height of the step from here.
+                return stepHeight;
+            }
+
+            // The round bottom rolls up over the edge, and is all the way up only when that is right below its middle.
+            float reach = Radius + Skin;
+            Vector3 into = -Vector3.ProjectOnPlane(step.Normal, Up).normalized;
+            float ahead = walk == Vector3.zero ? 0f : Mathf.Clamp(Vector3.Dot(step.Point - place - walk, into), 0f, reach);
+            float above = Mathf.Sqrt(reach * reach - ahead * ahead) - Radius + (ahead > 0f ? ContactMargin : 0f);
+            return Mathf.Clamp(Vector3.Dot(step.Point - GetFoot(place), Up) + above, 0f, stepHeight);
+        }
+
+        /// <summary>Whether what stops a walk at a place leaves the way free a step higher. Climbing it tells the rest.</summary>
+        private bool IsStep(Vector3 place, Contact met)
+        {
+            Vector3 normal = met.Normal;
+            Vector3 into = -Vector3.ProjectOnPlane(normal, Up);
+
+            if (into.magnitude <= PlaneTolerance || IsWalkable(normal) || stepHeight <= 0f)
+            {
+                return into.magnitude > PlaneTolerance && IsWalkable(normal);
+            }
+
+            into.Normalize();
+            float low = GetRaiseOver(place, met, Vector3.zero);
+            return IsFreeAbove(stepHeight) || (low < stepHeight && IsFreeAbove(low));
+
+            // What stands next to the step does not count, only the same face going on upwards.
+            bool IsFreeAbove(float raise)
+            {
+                return !FindContact(place + Up * raise, into, Skin, out Contact above) || Vector3.Dot(FlattenObstruction(above.Normal), into) > -MinFaceAgreement;
+            }
+        }
+
+        /// <summary>Lifts the character onto the step on the platform that its walk has led into during the carry.</summary>
+        private bool TryClimbMountedStep()
+        {
+            Vector3 reached = Position;
+            float distance = intoStep.magnitude;
+            Vector3 direction = intoStep / distance;
+            carrierFilter = CarrierFilter.AllButMounted;
+            bool isMet = FindContact(reached - intoStep, direction, distance, out Contact riser);
+            carrierFilter = CarrierFilter.None;
+
+            if (!isMet)
+            {
+                return true;
+            }
+
+            Position = reached - intoStep;
+            GetRaisedForStep(riser, out Vector3 foot, out float raise);
+            Position = reached;
+            raise = FindContact(reached, Up, raise, out Contact ceiling) ? ceiling.Distance : raise;
+
+            if (!FindContactWithSkin(reached + Up * raise, -Up, raise, Skin, out Contact landing) || landing.Distance >= raise
+                || landing.Distance <= 0f || !IsOnStep(landing, foot, out Vector3 normal))
+            {
+                return false;
+            }
+
+            Position = reached + Up * (raise - landing.Distance);
+            groundNormal = normal;
+            groundOffset = GetGroundOffset(landing);
+            return true;
+        }
+
+        /// <summary>
+        /// Whether walking meets nothing that is mounted on a turning platform. Seen from there, the way starts out turned by
+        /// what the platform still has to turn, and ends in the direction of the walk.
+        /// </summary>
+        private bool IsClearOfMounted(Vector3 selfMove, float turn, int count)
+        {
+            if (turn == 0f || carrier == null || carrier.attachedRigidbody == null)
+            {
+                return true;
+            }
+
+            carrierFilter = CarrierFilter.AllButMounted;
+            bool isClear = true;
+
+            if (!IsFree(Position, selfMove.magnitude + Skin))
+            {
+                isClear = !FindContact(Position, selfMove.normalized, selfMove.magnitude, out _, GrazingReach);
+                Vector3 place = Position;
+
+                for (int i = 1; i <= count && isClear; i++)
+                {
+                    Vector3 next = Position + Quaternion.AngleAxis(turn * (count - i) / count, Up) * selfMove * i / count;
+                    Vector3 step = next - place;
+                    isClear = !FindContact(place, step.normalized, step.magnitude, out _, GrazingReach);
+                    place = next;
+                }
+            }
+
+            carrierFilter = CarrierFilter.None;
+            return isClear;
+        }
+
+        /// <summary>Whether nothing but the platform is in the way.</summary>
+        private bool IsClear(Vector3 place, Vector3 step)
+        {
+            float distance = step.magnitude;
+            carrierFilter = CarrierFilter.Whole;
+            bool isClear = distance <= MinMove || !FindContact(place, step / distance, distance, out _);
+            carrierFilter = CarrierFilter.None;
+            return isClear;
+        }
+
+        /// <summary>
+        /// Where the platform would take the character from here until the end of the tick, with nothing in the way. That is its
+        /// place next to what is mounted there. Off the way of the carry, it also depends on how far the platform turns.
+        /// </summary>
+        private Vector3 GetPlaceAtEnd(Vector3 carriedTo, Vector3 end, float turnToCome)
+        {
+            return end + Quaternion.AngleAxis(turnToCome, Up) * (Position - carriedTo);
+        }
+
+        /// <summary>
+        /// What is mounted on the platform stands at the end of its way already. Next to that, the character has come from
+        /// <paramref name="place"/>. False when something mounted reaches it and the world leaves no way to give in. What the walk
+        /// was headed for only counts as met once it is reached: the world may have stopped the character before.
+        /// A step is left to be climbed, also when the character is pressed against it: how far it is in there by now is seen from
+        /// the place in <paramref name="front"/> of the step.
+        /// </summary>
+        private bool TryKeepClearOfMounted(Vector3 place, Vector3 front, Vector3 carriedTo, Vector3 end, float turnToCome, Vector3 walkedInto, Vector3 walk)
+        {
+            Vector3 raise = GetRaiseInStep();
+            Vector3 reached = GetPlaceAtEnd(carriedTo, end, turnToCome);
+            Vector3 way = reached - place;
+            float length = way.magnitude;
+
+            if (walkedInto != Vector3.zero)
+            {
+                carrierFilter = CarrierFilter.AllButMounted;
+                bool isReached = FindContact(reached + raise, Quaternion.AngleAxis(turnToCome, Up) * -walkedInto, Skin, out _);
+                carrierFilter = CarrierFilter.Mounted;
+
+                if (isReached)
+                {
+                    planeCount = 0;
+                    AddObstruction(walkedInto);
+                }
+            }
+
+            if (length <= MinMove)
+            {
+                return true;
+            }
+
+            Vector3 direction = way / length;
+            carrierFilter = CarrierFilter.AllButMounted;
+            bool isMet = FindMountedWall(place + raise, direction, length, GrazingReach, grounded, out Contact step, out Contact wall);
+            carrierFilter = CarrierFilter.Mounted;
+            Vector3 stepAt = place + direction * step.Distance;
+            bool isInStep = step.Collider != null;
+            bool isClear = true;
+
+            if (isMet)
+            {
+                planeCount = 0;
+                AddObstruction(Quaternion.AngleAxis(-turnToCome, Up) * wall.Normal);
+                isClear = TryLeaveMounted(wall.Normal, (length - wall.Distance) * -Vector3.Dot(direction, wall.Normal), turnToCome, out _);
+                reached = GetPlaceAtEnd(carriedTo, end, turnToCome);
+            }
+
+            if (grounded && (isMet || intoStep != Vector3.zero))
+            {
+                isInStep = FindMountedStep(front, reached, out stepAt, out step);
+            }
+
+            intoStep = Vector3.zero;
+
+            if (!isInStep)
+            {
+                return isClear;
+            }
+
+            float depth = Vector3.Dot(stepAt - reached, step.Normal);
+
+            if (stepsHold)
+            {
+                return TryLeaveMounted(step.Normal, depth, turnToCome, out _) && isClear;
+            }
+
+            if (Vector3.Dot(walk, Quaternion.AngleAxis(-turnToCome, Up) * step.Normal) >= 0f)
+            {
+                TryLeaveMounted(step.Normal, depth, turnToCome, out depth);
+            }
+
+            Vector3 outward = FlattenObstruction(step.Normal);
+            intoStep = -outward * Mathf.Max(0f, depth) / Mathf.Max(Vector3.Dot(step.Normal, outward), PlaneTolerance);
+            stepRaise = GetRaiseOver(stepAt, step, intoStep);
+            return isClear;
+        }
+
+        /// <summary>
+        /// Out of what is in the way only, the part of the way along its face stays. <paramref name="depth"/> is measured along the
+        /// normal, and so is what the world has <paramref name="left"/> of it.
+        /// </summary>
+        private bool TryLeaveMounted(Vector3 normalAtEnd, float depth, float turnToCome, out float left)
+        {
+            Vector3 normal = Quaternion.AngleAxis(-turnToCome, Up) * normalAtEnd;
+            Vector3 outward = grounded ? FlattenObstruction(normal) : normal;
+            float slant = Mathf.Max(Vector3.Dot(normal, outward), PlaneTolerance);
+            float distance = depth / slant;
+            left = 0f;
+
+            if (distance <= MinMove)
+            {
+                return true;
+            }
+
+            bool isStopped = FindContact(Position, outward, distance, out Contact stop);
+            Position += outward * (isStopped ? stop.Distance : distance);
+            left = isStopped ? (distance - stop.Distance) * slant : 0f;
+            return !isStopped;
+        }
+
+        private void ForgetPlace()
+        {
+            isGroundKnown = false;
+            isCarryKnown = false;
         }
 
         /// <summary>Looks for a way down from here, along the surfaces that are in the way. Overwrites the known planes.</summary>
@@ -210,13 +811,20 @@ namespace ThanhDV.CharacterMovement
         /// Walkable ground under the place the carry alone leads to, or null. A platform is already at its end pose, so it
         /// may be gone from here, and something may stop the carry on the way.
         /// </summary>
-        internal Collider FindSupportAfterCarry(Vector3[] carry, float deltaTime, out Vector3 normal)
+        internal Collider FindSupportAfterCarry(Vector3[] carry, float deltaTime, out Vector3 normal, Collider carriedBy = null, float turn = 0f)
         {
             Vector3 start = Position;
+            ForgetPlace();
 
-            if (carry != null)
+            if (carry != null && carry.Length > 0)
             {
-                Move(new MovementRequest { CarryDisplacements = carry }, deltaTime);
+                carrier = carriedBy;
+                resolvedVelocity = Vector3.zero;
+
+                if (!TryRideAlong(carry, turn, deltaTime))
+                {
+                    MoveInSameTick(new MovementRequest { CarryDisplacements = carry, Carrier = carriedBy, CarrierTurn = turn }, deltaTime);
+                }
             }
 
             Collider support = FindSupport(out normal);
@@ -226,7 +834,7 @@ namespace ThanhDV.CharacterMovement
 
         private Collider FindSupport(out Vector3 normal)
         {
-            return FindGround(GroundTolerance, out Contact ground, out normal) ? ground.Collider : null;
+            return FindGround(out Contact ground, out normal) ? ground.Collider : null;
         }
 
         private static Vector3 Sum(Vector3[] displacements)
@@ -241,13 +849,21 @@ namespace ThanhDV.CharacterMovement
             return total;
         }
 
-        private void MoveSubstep(Vector3 velocity, Vector3 carry, float substepTime)
+        /// <summary>
+        /// Returns the normal of what is in the way on the platform, when the world stopped the character before it got there.
+        /// Otherwise zero. See <see cref="StopAtMounted"/>.
+        /// </summary>
+        private Vector3 MoveSubstep(Vector3 velocity, Vector3 carry, float substepTime, Vector3? placeAtEnd = null, float turnToCome = 0f)
         {
+            Vector3 met = Vector3.zero;
+            Vector3 mountedPlane = Vector3.zero;
+            float share = 1f;
             planeCount = 0;
-            grounded = FindGround(GroundTolerance, out _, out groundNormal) && !IsLeavingGround(velocity, groundNormal);
+            grounded = FindGround(out Contact standing, out groundNormal) && !IsLeavingGround(velocity, groundNormal);
 
             if (grounded)
             {
+                groundOffset = GetGroundOffset(standing);
                 ApplyGroundContact();
                 velocity = RemoveDownward(velocity);
             }
@@ -259,17 +875,21 @@ namespace ThanhDV.CharacterMovement
                 selfMove = FollowGround(selfMove);
             }
 
-            // Carry is not held to the ground plane up front: on a descending platform the ground has moved away too.
-            Vector3 remaining = selfMove + carry;
+            Vector3 walk = selfMove;
+            Vector3 approach = selfMove;
 
-            // The same without the climb that following the ground adds: that depends on what walls leave of the move.
-            Vector3 withoutClimb = Vector3.ProjectOnPlane(selfMove, Up) + Vector3.Project(carry, Up);
-            Vector3 startPosition = Position;
+            if (placeAtEnd.HasValue)
+            {
+                selfMove = StopAtMounted(walk, placeAtEnd.Value, turnToCome, grounded, out share, out met);
+                approach *= share;
+            }
+
             float startHeight = Vector3.Dot(Position, Up);
 
-            if (grounded && FindBankGuide(Vector3.ProjectOnPlane(selfMove, Up), carry, out Vector3 bankWall, out Vector3 bankAhead, out Vector3 blocking))
+            if (grounded && FindBankGuide(Vector3.ProjectOnPlane(selfMove, Up), carry, standing, out Vector3 carried, out Vector3 bankWall, out Vector3 bankAhead))
             {
                 // The wall only steers. What this tick really runs into is the bank itself.
+                Vector3 blocking = trackedIntent == Vector3.zero ? Vector3.zero : FindBankInTheWay(selfMove, carried);
                 bool isBlocked = Vector3.Dot(trackedIntent, blocking) < -ObstructionTolerance;
                 intentBlocked |= isBlocked;
 
@@ -279,8 +899,8 @@ namespace ThanhDV.CharacterMovement
                     if (Vector3.Dot(selfMove, bankWall) < 0f)
                     {
                         selfMove = FollowGround(Vector3.ProjectOnPlane(Vector3.ProjectOnPlane(selfMove, Up), bankWall));
-                        remaining = selfMove + carry;
-                        withoutClimb = Vector3.ProjectOnPlane(selfMove, Up) + Vector3.Project(carry, Up);
+                        walk = share < 1f ? FollowGround(Vector3.ProjectOnPlane(Vector3.ProjectOnPlane(walk, Up), bankWall)) : selfMove;
+                        approach = walk * share;
                     }
 
                     if (Vector3.Dot(resolvedVelocity, bankWall) < 0f)
@@ -295,21 +915,63 @@ namespace ThanhDV.CharacterMovement
                 }
             }
 
+            // Up to the wall on the platform first, then along it: the straight way there may lead through something else.
+            // Carry is not held to the ground plane up front: on a descending platform the ground has moved away too.
+            Vector3 start = Position;
+            Vector3 carryLeft = carry;
+            Vector3 remaining = approach + carry * share;
+            Vector3 wallAt = Position + remaining;
+
+            // The same without the climb that following the ground adds: that depends on what walls leave of the move.
+            Vector3 withoutClimb = Vector3.ProjectOnPlane(approach, Up) + Vector3.Project(carry * share, Up);
+
             for (int i = 0; i < MaxSlideIterations; i++)
             {
                 float distance = remaining.magnitude;
+                Vector3 direction = distance > MinMove ? remaining / distance : Vector3.zero;
 
-                if (distance <= MinMove)
+                if (distance <= MinMove || !FindContact(Position, direction, distance, out Contact contact, grounded ? GrazingReach : Skin))
                 {
-                    break;
-                }
+                    Position += distance > MinMove ? remaining : Vector3.zero;
 
-                Vector3 direction = remaining / distance;
+                    if (share == 1f)
+                    {
+                        break;
+                    }
 
-                if (!FindContact(Position, direction, distance, out Contact contact, grounded ? GrazingReach : Skin))
-                {
-                    Position += remaining;
-                    break;
+                    carryLeft *= 1f - share;
+
+                    if ((Position - wallAt).magnitude < ContactMargin)
+                    {
+                        if (met != Vector3.zero)
+                        {
+                            // Only for the velocity and the intent. The rest of the walk leads along the wall already, and the carry takes the wall along.
+                            AddObstruction(met);
+                            mountedPlane = planes[--planeCount];
+                            met = Vector3.zero;
+                        }
+
+                        approach = selfMove -= approach;
+                        share = 1f;
+                    }
+                    else
+                    {
+                        // The world has led the character elsewhere, or up a step, so it may miss the wall or meet another one. What
+                        // the world leaves of the walk and the carry together, less the carry, is its way on the platform.
+                        walk *= 1f - share;
+                        withoutClimb = Vector3.ProjectOnPlane(walk, Up) + Vector3.Project(carryLeft, Up);
+                        walk = Constrain(walk + carryLeft, ref withoutClimb) - carryLeft;
+                        walk = grounded ? FollowGround(walk) : walk;
+                        Vector3 place = placeAtEnd.Value + Quaternion.AngleAxis(turnToCome, Up) * (Position - start - carry + carryLeft);
+                        selfMove = StopAtMounted(walk, place, turnToCome, grounded, out share, out met);
+                        approach = walk * share;
+                    }
+
+                    remaining = approach + carryLeft * share;
+                    withoutClimb = Vector3.ProjectOnPlane(approach, Up) + Vector3.Project(carryLeft * share, Up);
+                    remaining = Constrain(remaining, ref withoutClimb);
+                    wallAt = Position + remaining;
+                    continue;
                 }
 
                 Position += direction * contact.Distance;
@@ -320,7 +982,7 @@ namespace ThanhDV.CharacterMovement
                 {
                     ApplyGroundContact();
                 }
-                else if (!grounded || !TryStepUp(ref remaining, ref withoutClimb))
+                else if (!grounded || !TryStepUp(contact, ref remaining, ref withoutClimb))
                 {
                     AddObstruction(contact.Normal);
                 }
@@ -336,25 +998,43 @@ namespace ThanhDV.CharacterMovement
                 // Never less than what counts as standing, or a character that cannot step would hover there.
                 float maxDrop = Mathf.Max(stepHeight + climbed, GroundTolerance);
 
-                // A correction larger than the move itself would be seen.
-                float maxSlide = Mathf.Max(Vector3.ProjectOnPlane(Position - startPosition, Up).magnitude, GroundTolerance);
-
-                if (FindGroundAt(Position, maxDrop, out Contact ground, out Vector3 snapNormal, out Contact blocker, fast: false))
+                // Straight down only. Where a bank is in the way, the character falls along it like along any other obstacle.
+                if (FindGroundAt(Position, maxDrop, out Contact ground, out Vector3 snapNormal, out Contact blocker))
                 {
                     Position -= Up * ground.Distance;
+                    snapped -= Up * ground.Distance;
+                    ground.Distance = 0f;
+                    KnowGround(true, ground, snapNormal);
                     groundNormal = snapNormal;
                     ApplyGroundContact();
                 }
-                else if (TrySettle(blocker, out Vector3 guided, out snapNormal, out Vector3 bankNormal, out _)
-                    || (TryDescendAlongObstructions(Position, Vector3.ProjectOnPlane(velocity, Up).normalized, maxDrop, false, blocker, out guided, out snapNormal, out bankNormal, out _)
-                        && Vector3.ProjectOnPlane(guided - Position, Up).sqrMagnitude <= maxSlide * maxSlide))
+                else if (blocker.Collider != null)
                 {
-                    Position = guided;
-                    groundNormal = snapNormal;
-                    intentBlocked |= Vector3.Dot(trackedIntent, FlattenObstruction(bankNormal)) < -ObstructionTolerance;
-                    ApplyGroundContact();
+                    Vector3 before = Position;
+                    Position -= Up * blocker.Distance;
+                    blocker.Distance = 0f;
+
+                    if (TrySettle(blocker, out Vector3 landed, out snapNormal, out Vector3 bankNormal, out _))
+                    {
+                        Position = landed;
+                        settled += landed - before;
+                        groundNormal = snapNormal;
+                        intentBlocked |= Vector3.Dot(trackedIntent, FlattenObstruction(bankNormal)) < -ObstructionTolerance;
+                        ApplyGroundContact();
+                    }
+                    else
+                    {
+                        Position = before;
+                    }
                 }
             }
+
+            if (mountedPlane != Vector3.zero && planeCount < planes.Length)
+            {
+                planes[planeCount++] = mountedPlane;
+            }
+
+            return met;
         }
 
         private bool IsSteepBank(Vector3 normal)
@@ -363,16 +1043,15 @@ namespace ThanhDV.CharacterMovement
         }
 
         /// <summary>
-        /// Where the way leads down beside a steep bank, the bank would hold the capsule up off the next lower ground. Walks
-        /// the next strides ahead and returns the wall that leads past the bank from now on, instead of a push at the drop.
-        /// <paramref name="bankAhead"/> is the horizontal normal of that bank, <paramref name="blocking"/> that of what stands
-        /// in the way of this very move, or zero.
+        /// Where the way leads down beside a steep bank, the bank would hold the capsule up off the next lower ground. Follows the
+        /// floor ahead with rays, works out how deep the capsule will come to rest there, and returns the wall that leads past the
+        /// bank from now on, instead of a push at the drop. <paramref name="bankAhead"/> is the horizontal normal of that bank.
         /// </summary>
-        private bool FindBankGuide(Vector3 planarMove, Vector3 carry, out Vector3 wall, out Vector3 bankAhead, out Vector3 blocking)
+        private bool FindBankGuide(Vector3 planarMove, Vector3 carry, in Contact ground, out Vector3 start, out Vector3 wall, out Vector3 bankAhead)
         {
+            start = Position;
             wall = default;
             bankAhead = Vector3.zero;
-            blocking = Vector3.zero;
             float tick = planarMove.magnitude;
 
             if (tick < MinStepProgress || stepHeight <= 0f)
@@ -380,250 +1059,722 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            Vector3 heading = planarMove / tick;
-            float look = Mathf.Max(0.65f, Radius * 1.75f);
-            float strideStep = Mathf.Max(0.11f, Radius * 0.45f);
-            Vector3 start = Position;
-
             // The surroundings already stand where they will be at the end of the move: look ahead from where they carry the character.
             float carried = carry.magnitude;
 
             if (carried > MinMove)
             {
                 Vector3 direction = carry / carried;
-                start += direction * (FindContactFast(start, direction, carried, out Contact inTheWay) ? inTheWay.Distance : carried);
+                start += direction * (FindContact(start, direction, carried, out Contact inTheWay) ? inTheWay.Distance : carried);
             }
 
-            if (!HasBankBeside(start, heading))
+            if (IsOnOpenFloor(start, tick, ground))
             {
                 return false;
             }
 
-            Vector3 pos = start;
-            Vector3 outward = Vector3.zero;
-            int lastNeeded = -1;
-            float done = 0f;
-            int count = 0;
-            int known = 0;
-            bool onFlat = Vector3.Dot(groundNormal, Up) > 0.999f;
+            Vector3 heading = planarMove / tick;
+            float look = Mathf.Max(MinLookAhead, Radius * 1.75f);
+            bankCount = 0;
+            FindBanksBeside(start, heading);
 
-            while (done < look && known < trail.Length)
+            if (!IsBankInReach(heading, look))
             {
-                float stride = count++ == 0 ? tick : strideStep;
-                done += stride;
+                return false;
+            }
 
-                float raise = 0f;
-                Vector3 next = SweepHorizontal(pos, heading * stride, out bool hitRiser, out Vector3 touched);
-                blocking = count == 1 ? FlattenObstruction(touched) : blocking;
+            FollowFloor(start, heading, look, ground);
 
-                if (hitRiser)
+            if (OnlyStepsUp())
+            {
+                return false;
+            }
+
+            while (TryFindTurn(heading, tick, out Vector3 across, out float turn, out int bank, out float at, out Vector3 rest))
+            {
+                // A bank may end before that place. Then it only counts up to there.
+                if (!HasBankAt(start - capOffset + rest, banks[bank].Normal))
                 {
-                    raise = FindContact(pos, Up, stepHeight, out Contact ceiling) ? ceiling.Distance : stepHeight;
-                    if (raise > MinStepProgress)
-                    {
-                        next = SweepHorizontal(pos + Up * raise, heading * stride, out _, out _);
-                    }
-                    else
-                    {
-                        raise = 0f;
-                    }
-                }
-
-                if (raise == 0f && onFlat && IsFlatBelow(next))
-                {
-                    trail[known++] = pos = next;
+                    banks[bank].End = at;
                     continue;
                 }
 
-                float drop = raise + stepHeight;
-
-                if (FindGroundAt(next, drop, out Contact ground, out _, out Contact blocker, fast: true))
-                {
-                    pos = next - Up * ground.Distance;
-                }
-                else if (TryDescendAlongObstructions(next, heading, drop, true, blocker, out Vector3 lower, out _, out Vector3 bankNormal, out _))
-                {
-                    Vector3 bank = Vector3.ProjectOnPlane(bankNormal, Up).normalized;
-
-                    // Raised, but no higher than before: that was a wall, not a step. Up a slope it can be the bank that holds it back.
-                    if (raise > 0f && GetClimb(heading) <= 0f && Vector3.Dot(lower - pos, Up) <= ContactMargin)
-                    {
-                        break;
-                    }
-
-                    // The edge of a gap also holds the capsule for a while, but it is left behind: there is no floor to keep to.
-                    // Along an even slope the real move slides along the bank by itself and needs no guide.
-                    bool isEven = Mathf.Abs(Vector3.Dot(lower - start, Up) - GetClimb(lower - start)) <= EvenTolerance;
-
-                    if (!isEven && HasFloorBelow(lower, bank))
-                    {
-                        Vector3 face = FlattenObstruction(bankNormal);
-
-                        // Where the bank bends, the part that faces the intent most counts.
-                        if (bankAhead == Vector3.zero || Vector3.Dot(trackedIntent, face) < Vector3.Dot(trackedIntent, bankAhead))
-                        {
-                            bankAhead = face;
-                        }
-
-                        outward = bank;
-                        lastNeeded = known;
-                    }
-
-                    // Aims at passing the bank, not at grazing it. Not within this very move, or the margin itself would be a push.
-                    pos = count == 1 ? lower : lower + bank * Skin;
-                }
-                else
-                {
-                    break;
-                }
-
-                trail[known++] = pos;
+                // Keep cos(turn) > 0 so ProjectOnPlane never flips displacement back into the bank.
+                turn = Mathf.Min(turn, 89f * Mathf.Deg2Rad);
+                wall = across * Mathf.Cos(turn) - heading * Mathf.Sin(turn);
+                bankAhead = FlattenObstruction(banks[bank].Normal);
+                return true;
             }
 
-            if (lastNeeded < 0)
+            return false;
+        }
+
+        /// <summary>The horizontal normal of the steep face that stops this very move, or zero.</summary>
+        private Vector3 FindBankInTheWay(Vector3 move, Vector3 start)
+        {
+            float distance = move.magnitude;
+            return FindContact(start, move / distance, distance, out Contact contact) && IsSteepBank(contact.Normal) ? FlattenObstruction(contact.Normal) : Vector3.zero;
+        }
+
+        /// <summary>Whether nothing but the one level floor below is near. Then there is no bank, and no ray is needed to tell.</summary>
+        private bool IsOnOpenFloor(Vector3 position, float tick, in Contact ground)
+        {
+            if (Vector3.Dot(ground.Normal, Up) < 0.9999f || !IsConvex(ground.Collider))
             {
                 return false;
             }
 
-            Vector3 across = Vector3.Cross(Up, heading);
-            if (Vector3.Dot(across, outward) < 0f)
-            {
-                across = -across;
-            }
-
-            float turn = float.NegativeInfinity;
-
-            for (int i = 0; i <= lastNeeded; i++)
-            {
-                Vector3 way = trail[i] - start;
-                turn = Mathf.Max(turn, Mathf.Atan2(Vector3.Dot(way, across), Vector3.Dot(way, heading)));
-            }
-
-            if (turn <= 0f || turn > 135f * Mathf.Deg2Rad)
-            {
-                return false;
-            }
-
-            // Keep cos(turn) > 0 so ProjectOnPlane never flips displacement back into the bank.
-            turn = Mathf.Min(turn, 89f * Mathf.Deg2Rad);
-            wall = across * Mathf.Cos(turn) - heading * Mathf.Sin(turn);
-            return true;
-        }
-
-        /// <summary>Whether the ground straight below is still at the height of the feet: then the next stride cannot lead down.</summary>
-        private bool IsFlatBelow(Vector3 position)
-        {
-            Vector3 origin = position - capOffset;
-            float reach = Radius + Skin + 2f * ContactMargin;
-            return TryFindNearestRay(origin, -Up, reach, out RaycastHit hit) && hit.distance > Radius - GroundTolerance && Vector3.Dot(hit.normal, Up) > 0.999f;
-        }
-
-        private Vector3 SweepHorizontal(Vector3 origin, Vector3 move, out bool hitRiser, out Vector3 touched)
-        {
-            hitRiser = false;
-            touched = Vector3.zero;
-            Vector3 pos = origin;
-            Vector3 way = move;
-
-            for (int i = 0; i < 3; i++)
-            {
-                float dist = way.magnitude;
-                if (dist <= MinMove)
-                {
-                    break;
-                }
-
-                Vector3 dir = way / dist;
-                if (!FindContactFast(pos, dir, dist, out Contact side))
-                {
-                    pos += way;
-                    break;
-                }
-
-                Vector3 reached = dir * side.Distance;
-                pos += reached;
-
-                // A step riser ahead is either a walkable step edge or a non-bank front face opposing travel.
-                if (Vector3.Dot(side.Normal, Up) >= -PlaneTolerance
-                    && (IsWalkableLedge(side, GetFoot(pos), out _)
-                        || (!IsSteepBank(side.Normal) && Vector3.Dot(side.Normal, dir) < -0.5f)))
-                {
-                    hitRiser = true;
-                    break;
-                }
-
-                Vector3 face = Vector3.ProjectOnPlane(side.Normal, Up);
-                if (face.sqrMagnitude <= PlaneTolerance)
-                {
-                    break;
-                }
-
-                face.Normalize();
-                touched = touched == Vector3.zero ? side.Normal : touched;
-                way = Vector3.ProjectOnPlane(way - reached, face);
-            }
-
-            return pos;
-        }
-
-        /// <summary>Fast contact query for virtual lookahead: uses bare cast directly, falling back to full FindContact on overlap.</summary>
-        private bool FindContactFast(Vector3 position, Vector3 direction, float distance, out Contact contact)
-        {
-            contact = default;
-            contact.Distance = distance;
-            int count = Cast(position, direction, distance + Skin);
+            int count = Overlap(position, tick + BankReach);
 
             for (int i = 0; i < count; i++)
             {
-                RaycastHit hit = hits[i];
-                if (IsIgnored(hit.collider))
+                if (overlaps[i] != ground.Collider && !IsIgnored(overlaps[i]))
                 {
-                    continue;
-                }
-
-                if (hit.distance <= 0f)
-                {
-                    return FindContact(position, direction, distance, out contact);
-                }
-
-                Contact candidate = GetContact(hit, direction, Skin);
-                if (candidate.Distance < contact.Distance)
-                {
-                    contact = candidate;
+                    return false;
                 }
             }
 
-            return contact.Collider != null;
+            return true;
         }
 
         /// <summary>
-        /// Whether a look ahead can be worth it. Generous: it only costs time when wrong. The rays lead a little ahead, so they
-        /// also meet a bank the character walks straight at. The lower ones find a bank that does not reach up to the first.
+        /// The rays lead a little ahead, so they also meet a bank the character walks straight at. The lower ones find a bank
+        /// that does not reach up to the first.
         /// </summary>
-        private bool HasBankBeside(Vector3 position, Vector3 heading)
+        private void FindBanksBeside(Vector3 position, Vector3 heading)
         {
-            Vector3 origin = position - capOffset;
+            Vector3 center = position - capOffset;
             Vector3 flank = Vector3.Cross(Up, heading) * 0.866f;
             Vector3 ahead = heading * 0.5f;
-            Vector3 low = origin - Up * (Radius * 0.65f);
-            return HasBankRay(origin, ahead + flank) || HasBankRay(origin, ahead - flank) || HasBankRay(low, ahead + flank) || HasBankRay(low, ahead - flank);
+            Vector3 low = center - Up * (Radius * 0.65f);
+            FindBanks(center, center, ahead + flank);
+            FindBanks(center, center, ahead - flank);
+
+            // Down along with stairs, or they would pass over a low bank beside them.
+            ahead -= Up * 0.3f;
+            FindBanks(center, low, ahead + flank);
+            FindBanks(center, low, ahead - flank);
         }
 
-        private bool HasBankRay(Vector3 origin, Vector3 direction)
+        private void FindBanks(Vector3 center, Vector3 origin, Vector3 direction)
         {
             int count = CastRay(origin, direction, Radius * 3.5f);
 
             for (int i = 0; i < count; i++)
             {
-                float upward = Vector3.Dot(rayHits[i].normal, Up);
+                AddBank(center, rayHits[i]);
+            }
+        }
 
-                if (upward > 0.01f && upward < minWalkableDot && !IsIgnored(rayHits[i].collider))
+        private void AddBank(Vector3 center, in RaycastHit hit)
+        {
+            float upward = Vector3.Dot(hit.normal, Up);
+
+            if (upward <= 0.01f || upward >= minWalkableDot || bankCount == banks.Length || IsIgnored(hit.collider))
+            {
+                return;
+            }
+
+            float gap = Vector3.Dot(center - hit.point, hit.normal) - Radius - Skin;
+
+            for (int i = 0; i < bankCount; i++)
+            {
+                if (Vector3.Dot(banks[i].Normal, hit.normal) > 0.9999f && Mathf.Abs(banks[i].Gap - gap) < ContactMargin)
+                {
+                    return;
+                }
+            }
+
+            Vector3 planar = Vector3.ProjectOnPlane(hit.normal, Up);
+            float level = planar.magnitude;
+            banks[bankCount++] = new Bank { Normal = hit.normal, Out = planar / level, Level = level, Upward = upward, Gap = gap, End = float.PositiveInfinity };
+        }
+
+        private bool IsBankInReach(Vector3 heading, float look)
+        {
+            // The floor leads down no steeper than it can be walked, apart from the edge of a step.
+            float drop = look * Mathf.Sqrt(1f - minWalkableDot * minWalkableDot) / minWalkableDot + stepHeight;
+
+            for (int i = 0; i < bankCount; i++)
+            {
+                if (banks[i].Gap + Mathf.Min(0f, Vector3.Dot(banks[i].Normal, heading)) * look < banks[i].Upward * drop)
                 {
                     return true;
                 }
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Walks ahead past the banks and notes the floor. All heights count from the lowest point of the capsule with its skin, all
+        /// places from its center.
+        /// </summary>
+        private void FollowFloor(Vector3 start, Vector3 heading, float look, in Contact ground)
+        {
+            Vector3 center = start - capOffset;
+            float reach = Radius + Skin;
+            float first = 0f;
+            float level = 0f;
+            Vector3 floorNormal = groundNormal;
+            routeCount = 0;
+            edgeCount = 0;
+            end = default;
+
+            bool isCarriedAhead = false;
+
+            if (ground.HasPoint && Vector3.Dot(ground.Normal, groundNormal) < 0.9999f)
+            {
+                // An edge. Several treads of steep stairs may lie between what carries the capsule now and the floor right below it.
+                Vector3 way = ground.Point - (Position - capOffset);
+                Vector3 outward = Vector3.ProjectOnPlane(ground.Normal, Up);
+                float size = outward.magnitude;
+                float edge = Vector3.Dot(way, Up) + reach;
+
+                // The end of a tread beside the way carries too. Only its front edge is left behind.
+                Vector3 away = banks[GetNearestBank(Vector3.zero, edge)].Out;
+                Vector3 outside = Vector3.ProjectOnPlane(way, Up) - (away + heading) * GroundTolerance;
+
+                if (TryFindEnd(center, outside, edge - GroundTolerance, away, heading, 2f * GroundTolerance))
+                {
+                    outward = Vector3.ProjectOnPlane(outward, end.Out);
+                }
+
+                float across = Vector3.Dot(outward, heading);
+
+                if (across > 0.3f * size)
+                {
+                    // Where the way crosses it, which may lie aside of where the capsule touches it.
+                    first = Vector3.Dot(way, outward) / across;
+                    AddEdge(way, edge, outward, end);
+                }
+
+                isCarriedAhead = across < -0.3f * size;
+                level = end.IsKnown || across > 0.3f * size ? edge : level;
+            }
+            else
+            {
+                level = reach - reach / Vector3.Dot(groundNormal, Up);
+            }
+
+            for (float at = first < -FloorStride ? Mathf.Ceil(first / FloorStride) * FloorStride : 0f; at < -MinStepProgress; at += FloorStride)
+            {
+                FloorEnd lastEnd = end;
+                Vector3 sampled = heading * at;
+                end = default;
+
+                if (!TryFindFloor(center + sampled, level, out RaycastHit hit, out float height) || !IsWalkable(hit.normal))
+                {
+                    sampled += GetWayBack(center, sampled, level, heading);
+
+                    if (!TryFindFloor(center + sampled, level, out hit, out height) || !IsWalkable(hit.normal))
+                    {
+                        end = lastEnd;
+                        continue;
+                    }
+                }
+
+                if (level - height > stepHeight + Skin)
+                {
+                    return;
+                }
+
+                Vector3 riser = heading;
+                FindEdge(center, sampled, heading, at, at - Mathf.Max(first, at - FloorStride), level, floorNormal, lastEnd, height, hit.normal, ref riser);
+                level = height;
+                floorNormal = hit.normal;
+            }
+
+            Vector3 place = Vector3.zero;
+            float lift = 0f;
+            float length = 0f;
+            Vector3 treadOut = heading;
+
+            while (routeCount < route.Length && length < look)
+            {
+                Vector3 last = place;
+                float lastHeight = level;
+                FloorEnd lastEnd = end;
+
+                if (routeCount > 0)
+                {
+                    // Not lower than the last floor and the edges known so far allow. The floor found here may take it further down,
+                    // as may its end: where the last one ends beside the way says nothing about this one.
+                    place += heading * FloorStride;
+                    Vector3 way = place - last;
+                    PassBanks(ref place, GetRestHeight(place, level + lift - Vector3.Dot(floorNormal, way) / Vector3.Dot(floorNormal, Up), default));
+                    end = default;
+                }
+
+                Vector3 sampled = place;
+
+                if (routeCount > 0)
+                {
+                    PassBanks(ref sampled, level, treadOut);
+                }
+
+                bool isFound = TryFindFloor(center + sampled, level, out RaycastHit hit, out float height);
+
+                if (!isFound || !IsWalkable(hit.normal))
+                {
+                    Vector3 beside = sampled;
+                    float below = isFound ? height : float.NegativeInfinity;
+
+                    if (isFound)
+                    {
+                        // The bank itself. It bends, or it covers the next tread here.
+                        AddBank(center, hit);
+                        PassBanks(ref beside, level - stepHeight, treadOut);
+                    }
+                    else
+                    {
+                        // The floor may end before the bank, with the capsule still resting on its edge.
+                        beside += GetWayBack(center, sampled, level, heading);
+                    }
+
+                    if (!TryFindFloor(center + beside, level, out hit, out height) || !IsWalkable(hit.normal))
+                    {
+                        return;
+                    }
+
+                    if (below < height - 2f * GroundTolerance && beside != sampled)
+                    {
+                        TryFindEnd(center, sampled, height - GroundTolerance, (beside - sampled).normalized, heading, 0.95f * Radius);
+                    }
+
+                    sampled = beside;
+                }
+
+                if (Mathf.Abs(height - level) > stepHeight + Skin)
+                {
+                    return;
+                }
+
+                // The same floor at the place itself.
+                Vector3 aside = sampled - place;
+                height += Vector3.Dot(hit.normal, aside) / Vector3.Dot(hit.normal, Up);
+                float edge = float.NegativeInfinity;
+                lift = reach / Vector3.Dot(hit.normal, Up) - reach;
+
+                if (routeCount == 0)
+                {
+                    if (first < 0f)
+                    {
+                        FindEdge(center, sampled, heading, 0f, Mathf.Min(-first, FloorStride), lastHeight, floorNormal, lastEnd, height, hit.normal, ref treadOut);
+                    }
+                    else if (lastHeight - height > 2f * GroundTolerance && edgeCount == 0 && !isCarriedAhead)
+                    {
+                        // The floor right below is too low to carry the capsule, so it stands on an edge about here.
+                        AddEdge(Vector3.zero, lastHeight, heading, lastEnd);
+                    }
+                }
+                else
+                {
+                    Vector3 stride = place - last;
+                    float size = stride.magnitude;
+
+                    if (size < MinStepProgress || Vector3.Dot(stride, heading) < -MinStepProgress)
+                    {
+                        return;
+                    }
+
+                    Vector3 direction = stride / size;
+                    edge = FindEdge(center, sampled, direction, length + size, size, lastHeight, floorNormal, lastEnd, height, hit.normal, ref treadOut);
+
+                    if (float.IsNegativeInfinity(edge))
+                    {
+                        // The floor may have been found a little farther along the way, not only aside of it.
+                        edge = FindWidthChange(center, sampled - direction * Vector3.Dot(aside, direction), direction, length + size, size, lastHeight, lastEnd, height);
+                    }
+
+                    Vector3 before = place;
+                    PassBanks(ref place, GetRestHeight(place, height + lift, end));
+                    height -= Vector3.Dot(hit.normal, place - before) / Vector3.Dot(hit.normal, Up);
+                    length += size;
+                }
+
+                route[routeCount++] = new FloorPoint { Place = place, Length = length, Height = height, Lift = lift, Edge = edge, End = end };
+                level = height;
+                floorNormal = hit.normal;
+            }
+        }
+
+        /// <summary>Whether the way leads up a step and nowhere down. There the capsule gets away from the banks by itself.</summary>
+        private bool OnlyStepsUp()
+        {
+            bool hasRiser = false;
+
+            for (int i = 1; i < routeCount; i++)
+            {
+                float rise = route[i].Height - route[i - 1].Height;
+
+                if (rise < -ContactMargin)
+                {
+                    return false;
+                }
+
+                hasRiser |= !float.IsNegativeInfinity(route[i].Edge);
+            }
+
+            return hasRiser && edgeCount == 0;
+        }
+
+        /// <summary>
+        /// From a place with no floor below, away from the nearest bank to where the floor should be. Straight and just onto it
+        /// where its end can be seen, as another tread may be near.
+        /// </summary>
+        private Vector3 GetWayBack(Vector3 center, Vector3 place, float level, Vector3 heading)
+        {
+            // Near its front edge, the ray may pass over the next tread. So it looks another step deeper.
+            Vector3 away = GetWayAside(banks[GetNearestBank(place, level)].Out);
+            float far = 0.95f * Radius;
+            return TryFindEnd(center, place, level - stepHeight, away, heading, far) || TryFindEnd(center, place, level - 2f * stepHeight, away, heading, far)
+                ? end.Place - end.Out * GroundTolerance - place
+                : away * far;
+        }
+
+        /// <summary>The same along the last edge, as treads are narrow and the next one may end elsewhere.</summary>
+        private Vector3 GetWayAside(Vector3 away)
+        {
+            Vector3 along = edgeCount > 0 ? Vector3.ProjectOnPlane(away, edges[edgeCount - 1].Outward) : away;
+            return along.magnitude > 0.3f ? along.normalized : away;
+        }
+
+        private int GetNearestBank(Vector3 place, float level)
+        {
+            int nearest = 0;
+
+            for (int i = 1; i < bankCount; i++)
+            {
+                nearest = banks[i].GetGap(place, level) < banks[nearest].GetGap(place, level) ? i : nearest;
+            }
+
+            return nearest;
+        }
+
+        /// <summary>Finds where the floor ends beside the way, by its face at that height. A face against the way is the next riser.</summary>
+        private bool TryFindEnd(Vector3 center, Vector3 place, float height, Vector3 away, Vector3 heading, float far)
+        {
+            if (!TryFindNearestRay(center + place + Up * (height - Radius - Skin), away, far, out RaycastHit face)
+                || Vector3.Dot(face.normal, Up) > 0.01f || Vector3.Dot(face.normal, heading) < -0.3f)
+            {
+                return false;
+            }
+
+            Vector3 outward = Vector3.ProjectOnPlane(face.normal, Up).normalized;
+            end = new FloorEnd { Place = place + outward * (face.distance * Vector3.Dot(away, outward)), Out = outward, IsKnown = true };
+            return true;
+        }
+
+        /// <summary>Moves the place aside, out of the banks that a capsule standing there at that height would be in.</summary>
+        private void PassBanks(ref Vector3 place, float height)
+        {
+            for (int i = 0; i < bankCount; i++)
+            {
+                float gap = banks[i].GetGap(place, height);
+
+                if (gap < 0f)
+                {
+                    place -= banks[i].Out * (gap / banks[i].Level);
+                }
+            }
+        }
+
+        /// <summary>The same along a tread, so that the place stays on it.</summary>
+        private void PassBanks(ref Vector3 place, float height, Vector3 treadOut)
+        {
+            Vector3 along = Vector3.Cross(Up, treadOut);
+
+            for (int i = 0; i < bankCount; i++)
+            {
+                float gap = banks[i].GetGap(place, height);
+
+                if (gap < 0f)
+                {
+                    float approach = Vector3.Dot(banks[i].Normal, along);
+                    place -= Mathf.Abs(approach) > 0.3f * banks[i].Level ? along * (gap / approach) : banks[i].Out * (gap / banks[i].Level);
+                }
+            }
+        }
+
+        private bool TryFindFloor(Vector3 place, float level, out RaycastHit hit, out float height)
+        {
+            float reach = Radius + Skin;
+            bool found = TryFindNearestRay(place + Up * level, -Up, reach + stepHeight + 2f * Skin, out hit);
+            height = level + reach - hit.distance;
+            return found;
+        }
+
+        /// <summary>
+        /// Where the floor does not lead evenly from the last place to this one, but changes its height at once. Where it drops, the
+        /// edge of the upper part carries the capsule on. Negative infinity when it is even.
+        /// </summary>
+        private float FindEdge(Vector3 center, Vector3 place, Vector3 direction, float length, float stride, float lastHeight, Vector3 lastNormal, in FloorEnd lastEnd, float height, Vector3 normal, ref Vector3 treadOut)
+        {
+            // Halfway the floor may bend, from the slope there to the one here.
+            float climb = -0.5f * stride * (Vector3.Dot(lastNormal, direction) / Vector3.Dot(lastNormal, Up) + Vector3.Dot(normal, direction) / Vector3.Dot(normal, Up));
+            float drop = lastHeight - height;
+
+            if (Mathf.Abs(drop + climb) < 2f * GroundTolerance)
+            {
+                return float.NegativeInfinity;
+            }
+
+            if (drop < 2f * GroundTolerance)
+            {
+                return length;
+            }
+
+            bool found = TryFindNearestRay(center + place + Up * (lastHeight - GroundTolerance - Radius - Skin), -direction, stride, out RaycastHit riser);
+            float back = found ? riser.distance : stride;
+
+            Vector3 at = place - direction * back;
+            FloorEnd floorEnd = lastEnd;
+
+            if (found)
+            {
+                treadOut = Vector3.ProjectOnPlane(riser.normal, Up).normalized;
+                float across = Vector3.Dot(treadOut, direction);
+                Vector3 along = Vector3.ProjectOnPlane(direction, treadOut).normalized;
+                Vector3 inside = place - treadOut * (back * across + GroundTolerance);
+
+                // The way may leave the upper floor past its end beside the way. Its front edge is found from just inside that end.
+                if (across < 0.7f && TryFindNearestRay(center + inside + Up * (lastHeight - GroundTolerance - Radius - Skin), -along, stride, out riser))
+                {
+                    floorEnd = new FloorEnd { Place = at, Out = treadOut, IsKnown = true };
+                    treadOut = Vector3.ProjectOnPlane(riser.normal, Up).normalized;
+                    at = inside - along * riser.distance;
+                }
+            }
+
+            AddEdge(at, lastHeight, found ? treadOut : direction, floorEnd);
+            return length - Vector3.Dot(place - at, direction);
+        }
+
+        /// <summary>
+        /// The same as <see cref="FindEdge"/> where the floor leads on evenly, but one part of the floor ends nearer beside the way than the other. The edge of the
+        /// wide part carries the capsule on over the gap beside the narrow one.
+        /// </summary>
+        private float FindWidthChange(Vector3 center, Vector3 place, Vector3 direction, float length, float stride, float lastHeight, in FloorEnd lastEnd, float height)
+        {
+            if (!end.IsKnown && !lastEnd.IsKnown)
+            {
+                return float.NegativeInfinity;
+            }
+
+            Vector3 last = place - direction * stride;
+            bool getsNarrow = end.IsKnown && (!lastEnd.IsKnown || Vector3.Dot(lastEnd.Place - end.Place, end.Out) > GroundTolerance);
+
+            if (!getsNarrow && end.IsKnown && Vector3.Dot(end.Place - lastEnd.Place, lastEnd.Out) <= GroundTolerance)
+            {
+                return float.NegativeInfinity;
+            }
+
+            // From the gap beside the narrow part towards the wide one.
+            FloorEnd narrow = getsNarrow ? end : lastEnd;
+            Vector3 from = getsNarrow ? place : last;
+            Vector3 toWide = getsNarrow ? -direction : direction;
+            from += narrow.Out * (Vector3.Dot(narrow.Place - from, narrow.Out) + GroundTolerance);
+
+            // With rays from above, as a floor may have no side face. Another tread, or the end of the same part, is no wide part.
+            bool IsWide(float distance, out float wideHeight)
+            {
+                Vector3 at = from + toWide * distance;
+                bool found = TryFindFloor(center + at, height, out _, out wideHeight);
+                return found && Mathf.Abs(wideHeight - Mathf.Lerp(lastHeight, height, Vector3.Dot(at - last, direction) / stride)) < 2f * GroundTolerance;
+            }
+
+            float wide = stride;
+
+            if (!IsWide(wide, out float edgeHeight))
+            {
+                return float.NegativeInfinity;
+            }
+
+            for (float part = 0.5f * stride; part > 0.05f * stride; part *= 0.5f)
+            {
+                if (IsWide(wide - part, out float nearer))
+                {
+                    wide -= part;
+                    edgeHeight = nearer;
+                }
+            }
+
+            AddEdge(from + toWide * wide, edgeHeight, -toWide, getsNarrow ? lastEnd : end);
+            return getsNarrow ? length - wide : length - stride + wide;
+        }
+
+        private void AddEdge(Vector3 place, float height, Vector3 outward, in FloorEnd floorEnd)
+        {
+            if (edgeCount < edges.Length)
+            {
+                edges[edgeCount++] = new FloorEdge { Place = place, Outward = outward.normalized, Height = height, End = floorEnd };
+            }
+        }
+
+        /// <summary>How high the capsule rests where the way has that length, behind the given point of the route.</summary>
+        private float GetRestHeight(float length, int point, out Vector3 place)
+        {
+            FloorPoint from = route[point];
+            FloorPoint to = route[point + 1];
+            float part = (length - from.Length) / (to.Length - from.Length);
+            place = Vector3.Lerp(from.Place, to.Place, part);
+
+            if (float.IsNegativeInfinity(to.Edge))
+            {
+                return GetRestHeight(place, Mathf.Lerp(from.Height + from.Lift, to.Height + to.Lift, part), to.End.IsKnown ? to.End : from.End);
+            }
+
+            return length < to.Edge ? GetRestHeight(place, from.Height + from.Lift, from.End) : GetRestHeight(place, to.Height + to.Lift, to.End);
+        }
+
+        /// <summary>
+        /// The same where the floor alone would let it rest at that height: an edge behind may hold it higher up. Beyond the end
+        /// of a floor the round bottom sinks in beside it.
+        /// </summary>
+        private float GetRestHeight(Vector3 place, float height, in FloorEnd floorEnd)
+        {
+            float round = Radius + Skin;
+            height += floorEnd.GetReach(place, round) - round;
+
+            for (int i = 0; i < edgeCount; i++)
+            {
+                ref readonly FloorEdge edge = ref edges[i];
+
+                // The round bottom hangs at most as high as the edge.
+                if (edge.Height <= height)
+                {
+                    continue;
+                }
+
+                float aside = Vector3.Dot(place - edge.Place, edge.Outward);
+                float reach = edge.End.GetReach(place, round);
+
+                if (aside > 0f && aside < reach)
+                {
+                    height = Mathf.Max(height, edge.Height - round + Mathf.Sqrt(reach * reach - aside * aside));
+                }
+            }
+
+            return height;
+        }
+
+        /// <summary>
+        /// The least turn from the heading that passes the banks at every place where the floor leaves the plane of the present
+        /// ground. Along an even slope the real move slides along the bank by itself and needs no guide.
+        /// </summary>
+        private bool TryFindTurn(Vector3 heading, float tick, out Vector3 across, out float turn, out int bank, out float at, out Vector3 rest)
+        {
+            across = default;
+            turn = 0f;
+            bank = -1;
+            at = 0f;
+            rest = default;
+
+            if (routeCount < 2)
+            {
+                return false;
+            }
+
+            Vector3 left = Vector3.Cross(Up, heading);
+            float end = route[routeCount - 1].Length;
+            float atStart = GetRestHeight(0f, 0, out _);
+
+            for (int i = 0; i < bankCount; i++)
+            {
+                Vector3 side = Vector3.Dot(left, banks[i].Out) < 0f ? -left : left;
+                float last = Mathf.Min(end, banks[i].End);
+                float most = 0f;
+                float mostAt = 0f;
+                float needed = 0f;
+                float neededAt = 0f;
+
+                for (float length = tick; length < last; length += RestStride)
+                {
+                    float angle = GetTurn(banks[i], heading, side, length, tick, atStart, out bool isEven, out _);
+
+                    if (angle > most && angle <= MaxTurn)
+                    {
+                        most = angle;
+                        mostAt = length;
+                    }
+
+                    if (angle > 0f && !isEven)
+                    {
+                        needed = most;
+                        neededAt = mostAt;
+                    }
+                }
+
+                if (needed <= turn)
+                {
+                    continue;
+                }
+
+                // Between the treads lies a deepest place, where the bank leaves the least room.
+                for (float stride = 0.5f * RestStride; stride > 0.1f * RestStride; stride *= 0.5f)
+                {
+                    float center = neededAt;
+
+                    for (int sign = -1; sign <= 1; sign += 2)
+                    {
+                        float length = center + sign * stride;
+                        float angle = length < tick || length >= last ? 0f : GetTurn(banks[i], heading, side, length, tick, atStart, out _, out _);
+
+                        if (angle > needed && angle <= MaxTurn)
+                        {
+                            needed = angle;
+                            neededAt = length;
+                        }
+                    }
+                }
+
+                // The turn itself makes this move shorter, so it may end before the first of these places.
+                for (float length = tick - 0.5f * RestStride; length > tick * Mathf.Cos(needed) && length > 0f; length -= 0.5f * RestStride)
+                {
+                    float angle = GetTurn(banks[i], heading, side, length, tick, atStart, out bool isEven, out _);
+
+                    if (angle > needed && angle <= MaxTurn && !isEven)
+                    {
+                        needed = angle;
+                        neededAt = length;
+                    }
+                }
+
+                turn = needed;
+                across = side;
+                bank = i;
+                at = neededAt;
+                GetTurn(banks[i], heading, side, at, tick, atStart, out _, out rest);
+            }
+
+            return bank >= 0;
+        }
+
+        /// <summary>The turn that passes the bank where the way has that length, and where the lower center of the capsule is then.</summary>
+        private float GetTurn(in Bank bank, Vector3 heading, Vector3 side, float length, float tick, float atStart, out bool isEven, out Vector3 passing)
+        {
+            int point = 0;
+
+            while (length > route[point + 1].Length)
+            {
+                point++;
+            }
+
+            float height = GetRestHeight(length, point, out Vector3 place);
+
+            // Aims at passing the bank, not at grazing it. Not within this very move, or the margin itself would be a push.
+            float margin = length > tick ? Skin * (length - tick) / (route[routeCount - 1].Length - tick) : 0f;
+            Vector3 way = place - bank.Out * ((bank.GetGap(place, height) - margin) / bank.Level);
+            isEven = Mathf.Abs(height - atStart - GetClimb(place)) <= EvenTolerance;
+            passing = way + Up * height;
+            return Mathf.Atan2(Vector3.Dot(way, side), Vector3.Dot(way, heading));
+        }
+
+        /// <summary>Whether a capsule at rest there, with its lower center at that place, would really touch such a bank.</summary>
+        private bool HasBankAt(Vector3 center, Vector3 normal)
+        {
+            return TryFindNearestRay(center, -normal, Radius + 4f * Skin, out RaycastHit hit) && !IsWalkable(hit.normal);
         }
 
         private int CastRay(Vector3 origin, Vector3 direction, float distance)
@@ -743,61 +1894,29 @@ namespace ThanhDV.CharacterMovement
             };
         }
 
-        /// <summary>Slides down along obstructing steep faces (within maxDrop) to reach walkable ground.</summary>
-        private bool TryDescendAlongObstructions(
-            Vector3 start,
-            Vector3 heading,
-            float maxDrop,
-            bool inMarch,
-            in Contact initialBlocker,
-            out Vector3 landed,
-            out Vector3 normal,
-            out Vector3 firstBank,
-            out Collider support)
+        /// <summary>Slides down along the steep faces in the way, as gravity would, to reach walkable ground within that drop.</summary>
+        private bool TryDescendAlongObstructions(float maxDrop, in Contact initialBlocker, out Vector3 landed, out Vector3 normal, out Vector3 firstBank, out Collider support)
         {
             support = null;
-            landed = start;
+            landed = Position;
             normal = Up;
-            firstBank = Vector3.zero;
-            Vector3 candidate = start;
-            float startHeight = Vector3.Dot(start, Up);
-            Vector3 direction = -Up;
-            int count = 0;
+            Vector3 candidate = Position - Up * initialBlocker.Distance;
+            float startHeight = Vector3.Dot(Position, Up);
+            firstBank = initialBlocker.Normal;
+            snapPlanes[0] = initialBlocker.Normal;
 
-            if (initialBlocker.Collider != null && IsSteepBank(initialBlocker.Normal))
+            for (int count = 1; TryGetDescentDirection(count, out Vector3 direction);)
             {
-                candidate -= Up * initialBlocker.Distance;
-                firstBank = initialBlocker.Normal;
-                snapPlanes[count++] = initialBlocker.Normal;
-                if (!TryGetDescentDirection(heading, count, out direction))
-                {
-                    return false;
-                }
-            }
+                float remainingDrop = maxDrop - (startHeight - Vector3.Dot(candidate, Up));
 
-            for (int i = count; i < MaxSlideIterations; i++)
-            {
-                float dropped = startHeight - Vector3.Dot(candidate, Up);
-                float remainingDrop = maxDrop - dropped;
-                if (remainingDrop <= MinMove)
-                {
-                    return false;
-                }
-
-                float downDot = -Vector3.Dot(direction, Up);
-                if (downDot <= MinDescent)
-                {
-                    return false;
-                }
-
-                float travel = remainingDrop / downDot;
-
-                if (!FindContactWithSkin(candidate, direction, travel, 40f * Skin, out Contact contact))
+                if (remainingDrop <= MinMove
+                    || !FindContactWithSkin(candidate, direction, remainingDrop / -Vector3.Dot(direction, Up), 40f * Skin, out Contact contact))
                 {
                     return false;
                 }
 
                 candidate += direction * contact.Distance;
+
                 if (startHeight - Vector3.Dot(candidate, Up) > maxDrop + ContactMargin)
                 {
                     return false;
@@ -806,30 +1925,19 @@ namespace ThanhDV.CharacterMovement
                 Contact reached = contact;
                 reached.Distance = 0f;
 
-                if (IsGroundAt(candidate, ref reached, out normal, !inMarch))
+                if (IsGroundAt(candidate, ref reached, out normal))
                 {
-                    if (!inMarch && !IsWithinSnapSlide(start, candidate, heading, firstBank, reached.Normal))
-                    {
-                        return false;
-                    }
-
                     landed = candidate;
                     support = reached.Collider;
                     return true;
                 }
 
-                contact.Normal = reached.Normal;
-
-                if (i > 0 && FindGroundAt(candidate, GroundTolerance, out Contact beside, out Vector3 besideNormal, out _, fast: inMarch))
+                if (FindGroundAt(candidate, GroundTolerance, out Contact beside, out Vector3 besideNormal, out _))
                 {
                     Vector3 settled = candidate - Up * beside.Distance;
+
                     if (startHeight - Vector3.Dot(settled, Up) <= maxDrop + ContactMargin)
                     {
-                        if (!inMarch && !IsWithinSnapSlide(start, settled, heading, firstBank, beside.Normal))
-                        {
-                            return false;
-                        }
-
                         landed = settled;
                         normal = besideNormal;
                         support = beside.Collider;
@@ -842,79 +1950,18 @@ namespace ThanhDV.CharacterMovement
                     return false;
                 }
 
-                if (firstBank == Vector3.zero && IsSteepBank(contact.Normal))
-                {
-                    firstBank = contact.Normal;
-                }
-
-                snapPlanes[count++] = contact.Normal;
-                if (!TryGetDescentDirection(heading, count, out direction))
-                {
-                    return false;
-                }
+                snapPlanes[count++] = reached.Normal;
             }
 
             return false;
         }
 
-        private bool IsWithinSnapSlide(Vector3 start, Vector3 landed, Vector3 heading, Vector3 bankNormal, Vector3 contactNormal)
+        private bool TryGetDescentDirection(int count, out Vector3 direction)
         {
-            float lateralSqr = Vector3.ProjectOnPlane(landed - start, Up).sqrMagnitude;
-
-            // Reactive snap-down is a bounded safety net, not a single-tick sideways teleport.
-            if (lateralSqr > MaxSnapSlide * MaxSnapSlide)
-            {
-                return false;
-            }
-
-            if (IsWalkable(contactNormal)
-                || Vector3.Dot(contactNormal, heading) <= 0.1f
-                || lateralSqr <= GroundTolerance * GroundTolerance)
-            {
-                return true;
-            }
-
-            return HasFloorBelow(landed, Vector3.ProjectOnPlane(bankNormal, Up).normalized);
-        }
-
-        private bool HasFloorBelow(Vector3 position, Vector3 bankOut)
-        {
-            Vector3 foot = GetFoot(position);
-            return HasGroundAStepBelow(foot) || (bankOut != Vector3.zero && HasGroundAStepBelow(foot + bankOut * (Radius * 0.5f)));
-        }
-
-        private bool TryGetDescentDirection(Vector3 heading, int count, out Vector3 direction)
-        {
-            if (count == 1 && heading != Vector3.zero && IsSteepBank(snapPlanes[0]))
-            {
-                Vector3 across = Vector3.Cross(snapPlanes[0], heading);
-                float mag = across.magnitude;
-                if (mag > PlaneTolerance)
-                {
-                    across /= mag;
-                    if (Vector3.Dot(across, Up) > 0f)
-                    {
-                        across = -across;
-                    }
-
-                    if (-Vector3.Dot(across, Up) > 0.3f)
-                    {
-                        direction = across;
-                        return true;
-                    }
-                }
-            }
-
-            Vector3 next = ClipToPlanes(-Up, snapPlanes, count);
-            float nextMag = next.magnitude;
-            if (nextMag <= MinDescent)
-            {
-                direction = Vector3.zero;
-                return false;
-            }
-
-            direction = next / nextMag;
-            return true;
+            direction = ClipToPlanes(-Up, snapPlanes, count);
+            float size = direction.magnitude;
+            direction /= Mathf.Max(size, PlaneTolerance);
+            return size > MinDescent;
         }
 
         private bool TryLand(in Contact contact, Vector3 remaining)
@@ -937,6 +1984,7 @@ namespace ThanhDV.CharacterMovement
 
             grounded = true;
             groundNormal = normal;
+            groundOffset = GetGroundOffset(contact);
 
             for (int i = 0; i < planeCount; i++)
             {
@@ -944,6 +1992,27 @@ namespace ThanhDV.CharacterMovement
             }
 
             return true;
+        }
+
+        private float GetGroundOffset(in Contact ground)
+        {
+            return ground.HasPoint ? Vector3.Dot(ground.Point - GetFoot(Position), Up) : -Skin;
+        }
+
+        /// <summary>The height of the ground right in front of what is in the way, above the foot.</summary>
+        private float GetFloorOffset(in Contact riser)
+        {
+            Vector3 away = Vector3.ProjectOnPlane(riser.Normal, Up).normalized;
+            Vector3 face = riser.HasPoint ? riser.Point : Position - capOffset - away * (Radius + Skin);
+
+            if (!TryFindNearestRay(face + (away + Up) * LedgeProbe, -Up, 2f * (Radius + stepHeight), out RaycastHit floor) || !IsWalkable(floor.normal)
+                || Mathf.Min(Vector3.Dot(groundNormal, Up), Vector3.Dot(floor.normal, Up)) > 0.9999f)
+            {
+                return groundOffset;
+            }
+
+            // Back over the little way the ray was away from it.
+            return Vector3.Dot(floor.point - GetFoot(Position), Up) + LedgeProbe * Vector3.Dot(away, floor.normal) / Vector3.Dot(Up, floor.normal);
         }
 
         private void ApplyGroundContact()
@@ -997,51 +2066,177 @@ namespace ThanhDV.CharacterMovement
             return horizontal.magnitude > PlaneTolerance ? horizontal.normalized : normal;
         }
 
-        private bool TryStepUp(ref Vector3 remaining, ref Vector3 withoutClimb)
+        private bool TryStepUp(in Contact riser, ref Vector3 remaining, ref Vector3 withoutClimb)
         {
             Vector3 forward = Vector3.ProjectOnPlane(remaining, Up);
             float forwardDistance = forward.magnitude;
 
             if (forwardDistance < MinStepProgress)
             {
-                return false;
+                return remaining.magnitude < MinStepProgress && TryStopAtStep(riser, ref remaining, ref withoutClimb);
             }
 
+            GetRaisedForStep(riser, out Vector3 foot, out float highest);
             Vector3 direction = forward / forwardDistance;
-            float raise = FindContact(Position, Up, stepHeight, out Contact ceiling) ? ceiling.Distance : stepHeight;
-            Vector3 candidate = Position + Up * raise;
-            float progress = FindContact(candidate, direction, forwardDistance, out Contact wall) ? wall.Distance : forwardDistance;
+            float progress = GetWayOverStep(riser, direction, forwardDistance, highest, out float raise, out Contact wall);
+            bool isAlongWall = progress < MinStepProgress;
 
-            if (progress < MinStepProgress)
+            if (isAlongWall)
+            {
+                if (IsWalkable(wall.Normal))
+                {
+                    return false;
+                }
+
+                // Held by what stands beside the step, like the wall of a staircase. The step may still be climbed along it.
+                forward = Vector3.ProjectOnPlane(forward, FlattenObstruction(wall.Normal));
+                forwardDistance = forward.magnitude;
+
+                if (forwardDistance < MinStepProgress || Vector3.Dot(forward, riser.Normal) > -PlaneTolerance * forwardDistance)
+                {
+                    return false;
+                }
+
+                direction = forward / forwardDistance;
+                progress = GetWayOverStep(riser, direction, forwardDistance, highest, out raise, out _);
+            }
+
+            Vector3 raised = Position + Up * raise;
+            float into = -Vector3.Dot(direction, riser.Normal);
+
+            for (int attempt = 0; attempt < MaxStepAttempts && progress >= MinStepProgress; attempt++, progress *= 0.5f)
+            {
+                Vector3 candidate = raised + direction * progress;
+
+                // With the skin: a slow move touches the edge of the step only just, far up on the side of the round bottom.
+                if (!FindContactWithSkin(candidate, -Up, raise, Skin, out Contact landing) || landing.Distance >= raise)
+                {
+                    // Back on the floor: past a narrow step, or still in front of a wall.
+                    if (progress * into <= 2f * Skin)
+                    {
+                        return forwardDistance <= 2f * Skin && TryStopAtStep(riser, ref remaining, ref withoutClimb);
+                    }
+
+                    continue;
+                }
+
+                // Too high may be the step after this one, when a fast move leads past both.
+                if (!IsOnStep(landing, foot, out Vector3 normal))
+                {
+                    continue;
+                }
+
+                if (isAlongWall)
+                {
+                    AddObstruction(wall.Normal);
+                }
+
+                Position = candidate - Up * landing.Distance;
+                groundNormal = normal;
+                groundOffset = GetGroundOffset(landing);
+                remaining = forward - direction * progress;
+                withoutClimb = Vector3.ProjectOnPlane(withoutClimb, Up) * (1f - progress / forwardDistance);
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// How far the character gets above a step. Something low may hang right above it, like the lintel of a door:
+        /// then it is raised no more than the way up the step takes, and passes below.
+        /// </summary>
+        private float GetWayOverStep(in Contact riser, Vector3 direction, float distance, float highest, out float raise, out Contact wall)
+        {
+            raise = highest;
+
+            if (!FindContact(Position + Up * raise, direction, distance, out wall))
+            {
+                return distance;
+            }
+
+            float low = GetRaiseOver(Position, riser, direction * distance);
+            bool isOverhead = Vector3.Dot(wall.Normal, Up) < -PlaneTolerance
+                || (wall.HasPoint && Vector3.Dot(wall.Point - GetFoot(Position), Up) > low + Height - ContactMargin);
+
+            if (!isOverhead || low >= raise || IsInsideSteepFace(riser, out _))
+            {
+                return wall.Distance;
+            }
+
+            float progress = FindContact(Position + Up * low, direction, distance, out Contact below) ? below.Distance : distance;
+
+            if (progress <= wall.Distance)
+            {
+                return wall.Distance;
+            }
+
+            raise = low;
+            wall = below;
+            return progress;
+        }
+
+        private void GetRaisedForStep(in Contact riser, out Vector3 foot, out float raise)
+        {
+            // The step counts from the floor in front of it. Running up a slope, the round bottom is still lower than that.
+            foot = GetFoot(Position) + Up * (GetFloorOffset(riser) + Skin);
+            raise = stepHeight + Mathf.Max(0f, Vector3.Dot(foot - GetFoot(Position), Up));
+            raise = FindContact(Position, Up, raise, out Contact ceiling) ? ceiling.Distance : raise;
+        }
+
+        private bool IsOnStep(in Contact landing, Vector3 foot, out Vector3 normal)
+        {
+            normal = landing.Normal;
+            return (!landing.HasPoint || Vector3.Dot(landing.Point - foot, Up) <= stepHeight - Skin + ContactMargin)
+                && ((IsWalkable(normal) && !IsInsideSteepFace(landing, out _)) || IsWalkableLedge(landing, foot, out normal));
+        }
+
+        /// <summary>
+        /// A step that is reached with the very end of a move is not in the way: the next move climbs it. Only for a character
+        /// that comes from farther off, or one that cannot climb it would never be told.
+        /// </summary>
+        private bool TryStopAtStep(in Contact riser, ref Vector3 remaining, ref Vector3 withoutClimb)
+        {
+            if (riser.Distance <= ContactMargin)
             {
                 return false;
             }
 
-            candidate += direction * progress;
+            Vector3 into = -Vector3.ProjectOnPlane(riser.Normal, Up).normalized;
+            GetRaisedForStep(riser, out Vector3 foot, out float highest);
 
-            if (!FindContact(candidate, -Up, raise, out Contact landing))
+            if (into == Vector3.zero)
             {
                 return false;
             }
 
-            Vector3 foot = GetFoot(Position);
+            Vector3 trial = into * 3f * Skin;
 
-            if (landing.HasPoint && Vector3.Dot(landing.Point - foot, Up) > stepHeight + Skin)
+            if (GetWayOverStep(riser, into, 3f * Skin, highest, out float raise, out Contact wall) < 3f * Skin)
+            {
+                // Beside a wall, the step may still be climbed along it, see TryStepUp.
+                Vector3 along = IsWalkable(wall.Normal) ? Vector3.zero : Vector3.ProjectOnPlane(into, FlattenObstruction(wall.Normal)).normalized;
+                float share = Vector3.Dot(along, into);
+
+                if (share * Radius <= 3f * Skin)
+                {
+                    return false;
+                }
+
+                trial = along * (3f * Skin / share);
+
+                if (GetWayOverStep(riser, along, trial.magnitude, highest, out raise, out _) < trial.magnitude)
+                {
+                    return false;
+                }
+            }
+
+            if (!FindContactWithSkin(Position + Up * raise + trial, -Up, raise, Skin, out Contact landing) || landing.Distance >= raise || !IsOnStep(landing, foot, out _))
             {
                 return false;
             }
 
-            Vector3 normal = landing.Normal;
-
-            if ((!IsWalkable(normal) || IsInsideSteepFace(landing, out _)) && !IsWalkableLedge(landing, foot, out normal))
-            {
-                return false;
-            }
-
-            Position = candidate - Up * landing.Distance;
-            groundNormal = normal;
-            remaining = forward - direction * progress;
-            withoutClimb = Vector3.ProjectOnPlane(withoutClimb, Up) * (1f - progress / forwardDistance);
+            remaining = withoutClimb = Vector3.zero;
             return true;
         }
 
@@ -1175,15 +2370,36 @@ namespace ThanhDV.CharacterMovement
             return Vector3.Dot(normal, Up) >= minWalkableDot;
         }
 
-        private bool FindGround(float distance, out Contact contact, out Vector3 normal)
+        private bool FindGround(out Contact contact, out Vector3 normal)
         {
-            if (FindGroundAt(Position, distance, out contact, out normal, out Contact blocker, fast: false))
+            if (isGroundKnown && carrierFilter == CarrierFilter.None && Position.Equals(knownPlace))
             {
-                return true;
+                contact = knownGround;
+                normal = knownNormal;
+                return knownSupport;
             }
 
-            contact = blocker;
-            return TrySettle(blocker, out _, out normal, out _, out contact.Collider);
+            bool supported = FindGroundAt(Position, GroundTolerance, out contact, out normal, out Contact blocker);
+
+            if (!supported)
+            {
+                contact = default;
+                supported = TrySettle(blocker, out _, out normal, out _, out contact.Collider);
+                contact.Normal = normal;
+            }
+
+            KnowGround(supported, contact, normal);
+            return supported;
+        }
+
+        private void KnowGround(bool supported, in Contact contact, Vector3 normal)
+        {
+            // Only with everything that is there.
+            isGroundKnown = carrierFilter == CarrierFilter.None;
+            knownSupport = supported;
+            knownPlace = Position;
+            knownGround = contact;
+            knownNormal = normal;
         }
 
         /// <summary>
@@ -1202,7 +2418,7 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            return (TryDescendAlongObstructions(Position, Vector3.zero, GroundTolerance, false, blocker, out landed, out normal, out bankNormal, out support)
+            return (TryDescendAlongObstructions(GroundTolerance, blocker, out landed, out normal, out bankNormal, out support)
                     && Vector3.ProjectOnPlane(landed - Position, Up).sqrMagnitude <= GroundTolerance * GroundTolerance)
                 || TryPressDown(blocker, out landed, out normal, out bankNormal, out support);
         }
@@ -1263,17 +2479,16 @@ namespace ThanhDV.CharacterMovement
             return true;
         }
 
-        private bool FindGroundAt(Vector3 probePos, float distance, out Contact contact, out Vector3 normal, out Contact blocker, bool fast)
+        private bool FindGroundAt(Vector3 probePos, float distance, out Contact contact, out Vector3 normal, out Contact blocker)
         {
             blocker = default;
 
-            // In fast lookahead mode, start directly at Skin - ContactMargin so grazing a bank or terrain succeeds in 1 cast.
-            if (!fast && TryFindGroundWithSkinAt(probePos, Skin, distance, false, out contact, out normal, out bool isGround, out blocker))
+            if (TryFindGroundWithSkinAt(probePos, Skin, distance, out contact, out normal, out bool isGround, out blocker))
             {
                 return isGround;
             }
 
-            if (TryFindGroundWithSkinAt(probePos, Skin - ContactMargin, distance, fast, out contact, out normal, out isGround, out blocker))
+            if (TryFindGroundWithSkinAt(probePos, Skin - ContactMargin, distance, out contact, out normal, out isGround, out blocker))
             {
                 return isGround;
             }
@@ -1283,16 +2498,16 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            bool isFirstGround = IsGroundAt(probePos, ref contact, out normal, !fast);
+            bool isFirstGround = IsGroundAt(probePos, ref contact, out normal);
             blocker = contact;
-            return isFirstGround || FindGroundBesideAt(probePos, distance, fast, ref contact, ref normal);
+            return isFirstGround || FindGroundBesideAt(probePos, distance, ref contact, ref normal);
         }
 
         /// <summary>
         /// At the foot of a steep slope the slope and the floor stop the capsule at the same distance, and either may be
         /// reported. Looks for ground that is reached together with the steep contact, which still limits the distance.
         /// </summary>
-        private bool FindGroundBesideAt(Vector3 probePos, float distance, bool fast, ref Contact contact, ref Vector3 normal)
+        private bool FindGroundBesideAt(Vector3 probePos, float distance, ref Contact contact, ref Vector3 normal)
         {
             float limit = contact.Distance;
             float nearest = limit + ContactMargin;
@@ -1306,7 +2521,7 @@ namespace ThanhDV.CharacterMovement
                     continue;
                 }
 
-                if (IsGroundAt(probePos, ref candidate, out Vector3 candidateNormal, !fast))
+                if (IsGroundAt(probePos, ref candidate, out Vector3 candidateNormal))
                 {
                     found = true;
                     nearest = candidate.Distance;
@@ -1317,7 +2532,7 @@ namespace ThanhDV.CharacterMovement
             }
 
             // PhysX returns at most one hit per collider: on a non-convex mesh/terrain a steep bank triangle can hide the floor.
-            if (!fast && !found && !IsConvex(contact.Collider) && IsSteepBank(contact.Normal))
+            if (!found && !IsConvex(contact.Collider) && IsSteepBank(contact.Normal))
             {
                 found = TryFindGroundOnSameColliderAt(probePos, distance, limit, ref contact, ref normal);
             }
@@ -1400,7 +2615,7 @@ namespace ThanhDV.CharacterMovement
         /// Casts the capsule together with its skin. Unlike the way back from a bare hit, this is exact on edges too. False
         /// when it cannot tell, because something is already closer than the margin.
         /// </summary>
-        private bool TryFindGroundWithSkinAt(Vector3 probePos, float margin, float distance, bool fast, out Contact ground, out Vector3 normal, out bool isGround, out Contact nearestBlocker)
+        private bool TryFindGroundWithSkinAt(Vector3 probePos, float margin, float distance, out Contact ground, out Vector3 normal, out bool isGround, out Contact nearestBlocker)
         {
             ground = default;
             normal = Up;
@@ -1445,7 +2660,7 @@ namespace ThanhDV.CharacterMovement
                     continue;
                 }
 
-                if (candidate.Distance < nearestGround && IsGroundAt(probePos, ref candidate, out Vector3 candidateNormal, !fast))
+                if (candidate.Distance < nearestGround && IsGroundAt(probePos, ref candidate, out Vector3 candidateNormal))
                 {
                     nearestGround = candidate.Distance;
                     ground = candidate;
@@ -1463,7 +2678,7 @@ namespace ThanhDV.CharacterMovement
             isGround = ground.Collider != null && nearestGround < nearest + ContactMargin;
             ground.Distance = nearest;
 
-            if (!fast && !isGround && nearestBlocker.Collider != null && !IsConvex(nearestBlocker.Collider) && IsSteepBank(nearestBlocker.Normal))
+            if (!isGround && nearestBlocker.Collider != null && !IsConvex(nearestBlocker.Collider) && IsSteepBank(nearestBlocker.Normal))
             {
                 isGround = TryFindGroundOnSameColliderAt(probePos, distance, nearest, ref ground, ref normal);
             }
@@ -1529,14 +2744,14 @@ namespace ThanhDV.CharacterMovement
         }
 
         /// <summary>
-        /// The normal may be that of an edge instead of the surface behind it, unless an exact one is asked for. A contact with a steep
-        /// face that looked walkable gets the normal of that face, so that the search goes on as beside any other bank.
+        /// A contact with a steep face that looked walkable gets the normal of that face, so that the search goes on as beside any
+        /// other bank.
         /// </summary>
-        private bool IsGroundAt(Vector3 probePos, ref Contact contact, out Vector3 normal, bool exactNormal = true)
+        private bool IsGroundAt(Vector3 probePos, ref Contact contact, out Vector3 normal)
         {
             normal = contact.Normal;
 
-            if (IsWalkable(normal) && (!exactNormal || Vector3.Dot(normal, Up) > 0.9999f))
+            if (Vector3.Dot(normal, Up) > 0.9999f)
             {
                 return true;
             }
@@ -1551,7 +2766,7 @@ namespace ThanhDV.CharacterMovement
 
             if (IsWalkable(normal))
             {
-                if (!exactNormal || !IsInsideSteepFace(contact, out Vector3 faceNormal))
+                if (!IsInsideSteepFace(contact, out Vector3 faceNormal))
                 {
                     return true;
                 }
@@ -1568,7 +2783,7 @@ namespace ThanhDV.CharacterMovement
             // On steep stairs a wide capsule rests on an edge two steps up, which may be higher above the foot than one step. It is
             // stairs when the next tread lies a step below that edge, and the one after it a step below the foot.
             Vector3 beforeEdge = contact.Point + Vector3.ProjectOnPlane(contact.Normal, Up).normalized * MinTreadDepth;
-            return IsWalkableLedge(contact, contact.Point, out normal) && HasGroundAStepBelow(beforeEdge) && HasGroundAStepBelow(foot)
+            return IsWalkableLedge(contact, contact.Point, out normal) && HasGroundAStepBelow(beforeEdge, contact.Point) && HasGroundAStepBelow(foot, contact.Point)
                 && IsExposed(foot + Up * Radius, contact);
         }
 
@@ -1623,9 +2838,15 @@ namespace ThanhDV.CharacterMovement
                 && hit.collider == edge.Collider && hit.distance > distance - 2f * EdgeTolerance;
         }
 
-        private bool HasGroundAStepBelow(Vector3 point)
+        /// <summary>Where the ground there leads up to the edge, it counts from as high up as it gets.</summary>
+        private bool HasGroundAStepBelow(Vector3 point, Vector3 edge)
         {
-            return TryFindNearestRay(point + Up * LedgeProbe, -Up, LedgeProbe + stepHeight + Skin, out RaycastHit hit) && IsWalkable(hit.normal);
+            Vector3 way = Vector3.ProjectOnPlane(edge - point, Up);
+            float steepest = Mathf.Sqrt(1f - minWalkableDot * minWalkableDot) / minWalkableDot;
+            float reach = LedgeProbe + stepHeight + Skin;
+
+            return TryFindNearestRay(point + Up * LedgeProbe, -Up, reach + way.magnitude * steepest, out RaycastHit hit) && IsWalkable(hit.normal)
+                && hit.distance <= reach + Mathf.Max(0f, -Vector3.Dot(way, hit.normal) / Vector3.Dot(Up, hit.normal));
         }
 
         /// <summary>
@@ -1836,6 +3057,11 @@ namespace ThanhDV.CharacterMovement
 
         private bool IsIgnored(Collider other)
         {
+            if (carrierFilter != CarrierFilter.None && IsLeftOut(other))
+            {
+                return true;
+            }
+
             if (OwnCollider == null)
             {
                 return false;
@@ -1845,6 +3071,17 @@ namespace ThanhDV.CharacterMovement
             return other == OwnCollider
                 || (body != null && other.attachedRigidbody == body)
                 || Physics.GetIgnoreCollision(OwnCollider, other);
+        }
+
+        private bool IsLeftOut(Collider other)
+        {
+            if (carrier == null)
+            {
+                return false;
+            }
+
+            bool isMounted = other != carrier && carrier.attachedRigidbody != null && other.attachedRigidbody == carrier.attachedRigidbody;
+            return carrierFilter == CarrierFilter.AllButMounted ? !isMounted : isMounted || (carrierFilter == CarrierFilter.Whole && other == carrier);
         }
 
         private int Cast(Vector3 position, Vector3 direction, float distance, float margin = 0f)
@@ -1862,7 +3099,8 @@ namespace ThanhDV.CharacterMovement
             }
         }
 
-        private void Depenetrate(Vector3 expectedMove)
+        /// <summary>False when there is no free place nearby.</summary>
+        private bool Depenetrate(Vector3 expectedMove)
         {
             Vector3 start = Position;
 
@@ -1902,12 +3140,14 @@ namespace ThanhDV.CharacterMovement
                         break;
                     }
 
-                    return;
+                    recovered += Position - start;
+                    return true;
                 }
             }
 
-            // Crushed: no free place nearby. Staying put is safer than ending up on the far side of a wall or floor.
+            // Staying put is safer than ending up on the far side of a wall or floor.
             Position = start;
+            return false;
         }
 
         private int Overlap(Vector3 position, float margin = ContactMargin)

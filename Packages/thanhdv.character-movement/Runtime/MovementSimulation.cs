@@ -70,10 +70,16 @@ namespace ThanhDV.CharacterMovement
 
         public MovementResult Simulate(float deltaTime, MovementInput input = default, Vector3[] carryDisplacements = null)
         {
+            return Simulate(deltaTime, input, carryDisplacements, 0f);
+        }
+
+        /// <param name="carrierTurn">How far the platform turns around up in this tick, in degrees.</param>
+        internal MovementResult Simulate(float deltaTime, MovementInput input, Vector3[] carryDisplacements, float carrierTurn)
+        {
             VelocityPhase phase = ActivePhase;
 
             // Checked again: the ground or the character may have been moved since the last tick.
-            bool supported = motor.FindSupportAfterCarry(carryDisplacements, deltaTime, out Vector3 groundNormal) != null;
+            bool supported = motor.FindSupportAfterCarry(carryDisplacements, deltaTime, out Vector3 groundNormal, support, carrierTurn) != null;
             bool grounded = supported && !IsRising;
             bool jumps = phase == null && grounded && input.Jump;
             Vector3 velocity = SelfVelocity;
@@ -135,10 +141,12 @@ namespace ThanhDV.CharacterMovement
                 SelfVelocity = velocity,
                 TrackedIntent = phase == null ? Vector3.zero : phase.Direction,
                 CarryDisplacements = carryDisplacements,
+                Carrier = support,
+                CarrierTurn = carrierTurn,
                 SideVelocity = phase == null ? Vector3.zero : Vector3.ProjectOnPlane(velocity, phase.Direction),
                 StopsOnContact = phase != null && phase.EndOnContact,
             };
-            MovementResult result = motor.Move(request, deltaTime);
+            MovementResult result = motor.MoveInSameTick(request, deltaTime);
             SelfVelocity = result.ResolvedVelocity;
             support = result.Support;
 
@@ -148,7 +156,7 @@ namespace ThanhDV.CharacterMovement
                 float climb = Mathf.Min(GetClimbSpeed(velocity, groundNormal), GetClimbSpeed(SelfVelocity, groundNormal));
                 float gained = Mathf.Max(0f, climb - Mathf.Max(0f, GetClimbSpeed(takeoffVelocity, groundNormal)));
                 SelfVelocity = motor.ClipToPlanes(SelfVelocity + motor.Up * gained);
-                result = new MovementResult(result.ActualDisplacement, SelfVelocity, result.IntentBlocked, support, result.Wedged, result.ResolvedSideVelocity);
+                result.ResolvedVelocity = SelfVelocity;
             }
 
             if (phase != null)

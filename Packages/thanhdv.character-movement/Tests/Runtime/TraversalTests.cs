@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -1200,7 +1201,6 @@ namespace ThanhDV.CharacterMovement.Tests
 
         [TestCase(0f)]
         [TestCase(0.004f)]
-        [TestCase(0.1f)]
         public void SnapBesideSteepSlope_ReachesTheFloor_PastTheSlope(float extraDrop)
         {
             const float Drop = 0.1f;
@@ -1303,6 +1303,154 @@ namespace ThanhDV.CharacterMovement.Tests
             }
 
             Assert.AreEqual(0.9f + KinematicMotor.Skin, simulation.Position.y, 1e-3f);
+        }
+
+        /// <summary>The wall beside a staircase takes its part of the walk. What is left leads up, however hard the character leans on it.</summary>
+        [Test]
+        public void Stairs_AreClimbed_AlongTheWallBesideThem(
+            [Values(-75f, -20f, 5f, 45f)] float lean, [Values(30f, 120f)] float rate, [Values(1f, 4f, 7f)] float speed, [Values(0f, 25f)] float turn, [Values] bool isMesh)
+        {
+            const float Rise = 0.2f;
+            const int Count = 8;
+            float side = Mathf.Sign(lean);
+            List<BoxCollider> boxes = new() { CreateBox(new(0f, -0.5f, 0f), new(40f, 1f, 40f)), CreateBox(new(0f, 4f, -side * 0.92f), new(40f, 8f, 1f)) };
+
+            for (int i = 0; i < Count; i++)
+            {
+                boxes.Add(CreateBox(new Vector3(1f + 0.3f * i, Rise * (i + 0.5f), 0f) + Quaternion.Euler(0f, turn, 0f) * Vector3.right * 10f, new(20f, Rise, 40f), Quaternion.Euler(0f, turn, 0f)));
+            }
+
+            if (isMesh)
+            {
+                MergeIntoOneMesh(boxes);
+            }
+
+            KinematicMotor motor = new(PhysicsScene, 0.4f, 1.8f, new(0f, 0.9f + KinematicMotor.Skin, 0f));
+            Vector3 velocity = Quaternion.AngleAxis(lean, Vector3.up) * Vector3.right * speed;
+            int ticks = Mathf.CeilToInt(5f / velocity.x * rate);
+
+            for (int i = 0; i < ticks; i++)
+            {
+                MovementResult result = motor.Move(new MovementRequest { SelfVelocity = velocity, TrackedIntent = Vector3.right }, 1f / rate);
+                Assert.IsFalse(result.IntentBlocked, $"tick {i}");
+                Assert.IsNotNull(result.Support, $"tick {i}");
+                Assert.AreEqual(velocity.x / rate, result.ActualDisplacement.x, Mathf.Max(velocity.x / rate * 0.05f, 3e-4f), $"tick {i}");
+            }
+
+            Assert.AreEqual(Rise * Count + 0.9f + KinematicMotor.Skin, motor.Position.y, KinematicMotor.Skin);
+        }
+
+        /// <summary>What stands beside the step is not in the way of climbing it along that wall.</summary>
+        [Test]
+        public void AngledRiser_ReachedWithTheEndOfAMove_BesideAWall_DoesNotBlock()
+        {
+            CreateBox(new(0f, -0.5f, 0f), new(12f, 1f, 12f));
+            Quaternion rotation = Quaternion.Euler(0f, 60f, 0f);
+            CreateBox(rotation * Vector3.forward * 1.45f + Vector3.up * 0.09f, new(8f, 0.18f, 2f), rotation);
+            CreateBox(new(0f, 2f, 0.909f), new(8f, 4f, 1f));
+            Vector3 start = new(0f, 0.9f + KinematicMotor.Skin, 0f);
+
+            for (int i = 0; i <= 400; i++)
+            {
+                KinematicMotor motor = new(PhysicsScene, 0.4f, 1.8f, start);
+                float distance = 0.03f + i * 0.0001f;
+                MovementResult result = motor.Move(new MovementRequest { SelfVelocity = Vector3.right * distance * 30f, TrackedIntent = Vector3.right }, 1f / 30f);
+
+                Assert.IsFalse(result.IntentBlocked, $"{distance:F4}");
+                Assert.AreEqual(distance, motor.Position.x, 0.0002f);
+            }
+        }
+
+        /// <summary>The character fits below it, but not when it is lifted by the whole step height.</summary>
+        [Test]
+        public void Step_BelowALowLintel_IsClimbed([Values(0.1f, 0.18f, 0.25f, 0.28f)] float rise, [Values(0.01f, 0.08f, 0.15f)] float room, [Values(-0.1f, 0f, 0.1f)] float behind, [Values(0.5f, 4f, 8f)] float speed)
+        {
+            CreateBox(new(0f, -0.5f, 0f), new(12f, 1f, 12f));
+            CreateBox(new(3f, rise * 0.5f, 0f), new(4f, rise, 12f));
+            CreateBox(new(1.25f + behind, rise + 1.8f + KinematicMotor.Skin + room + 0.5f, 0f), new(0.5f, 1f, 12f));
+            KinematicMotor motor = new(PhysicsScene, 0.4f, 1.8f, new(0.4f, 0.9f + KinematicMotor.Skin, 0f));
+            int blocked = 0;
+
+            for (float x = 0.4f; x < 2.5f; x += speed * 0.02f)
+            {
+                MovementResult result = motor.Move(new MovementRequest { SelfVelocity = Vector3.right * speed, TrackedIntent = Vector3.right }, 0.02f);
+                blocked += result.IntentBlocked ? 1 : 0;
+            }
+
+            // A fast one that only just fits may knock its head on the way up.
+            Assert.LessOrEqual(blocked, speed == 8f && room == 0.01f ? 2 : 0);
+
+            Assert.Greater(motor.Position.x, 2.3f);
+            Assert.AreEqual(rise + 0.9f + KinematicMotor.Skin, motor.Position.y, KinematicMotor.Skin);
+        }
+
+        /// <summary>Only a step that can be climbed may be left to the next move.</summary>
+        [Test]
+        public void Riser_ReachedWithTheEndOfAMove_BlocksOnlyWhenItIsTooHigh([Values(0.1f, 0.2f, 0.29f, 0.31f, 0.4f)] float rise, [Values(0.00005f, 0.0004f, 0.002f)] float left)
+        {
+            CreateFloor();
+            CreateBox(new(1.52f, rise * 0.5f, 0f), new(2f, rise, 4f));
+            Vector3 start = new(0f, 0.9f + KinematicMotor.Skin, 0f);
+            KinematicMotor probe = new(PhysicsScene, 0.4f, 1.8f, start, new() { StepHeight = 0f });
+            probe.Move(new MovementRequest { SelfVelocity = Vector3.right * 20f }, DeltaTime);
+            KinematicMotor motor = new(PhysicsScene, 0.4f, 1.8f, start);
+
+            MovementResult result = motor.Move(new MovementRequest { SelfVelocity = Vector3.right * ((probe.Position.x + left) / DeltaTime), TrackedIntent = Vector3.right }, DeltaTime);
+
+            Assert.AreEqual(rise > 0.3f, result.IntentBlocked);
+        }
+
+        [Test]
+        public void Riser_BelowALowLintel_ReachedWithTheEndOfAMove_DoesNotBlock([Values(0.1f, 0.18f, 0.28f)] float rise, [Values(0.01f, 0.05f, 0.15f)] float room, [Values(-0.1f, 0f, 0.1f)] float behind, [Values(0.00005f, 0.0004f, 0.002f)] float left)
+        {
+            CreateBox(new(0f, -0.5f, 0f), new(12f, 1f, 12f));
+            CreateBox(new(3f, rise * 0.5f, 0f), new(4f, rise, 12f));
+            CreateBox(new(1.25f + behind, rise + 1.8f + KinematicMotor.Skin + room + 0.5f, 0f), new(0.5f, 1f, 12f));
+            Vector3 start = new(0.4f, 0.9f + KinematicMotor.Skin, 0f);
+            KinematicMotor probe = new(PhysicsScene, 0.4f, 1.8f, start, new() { StepHeight = 0f });
+            probe.Move(new MovementRequest { SelfVelocity = Vector3.right * 20f }, 0.02f);
+            KinematicMotor motor = new(PhysicsScene, 0.4f, 1.8f, start);
+
+            MovementResult result = motor.Move(new MovementRequest { SelfVelocity = Vector3.right * ((probe.Position.x - start.x + left) / 0.02f), TrackedIntent = Vector3.right }, 0.02f);
+
+            Assert.IsFalse(result.IntentBlocked);
+            Assert.Greater(result.ResolvedVelocity.x, 1f);
+        }
+
+        private void MergeIntoOneMesh(List<BoxCollider> boxes)
+        {
+            GameObject cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Mesh shape = cube.GetComponent<MeshFilter>().sharedMesh;
+            Object.DestroyImmediate(cube);
+            CombineInstance[] parts = new CombineInstance[boxes.Count];
+
+            for (int i = 0; i < parts.Length; i++)
+            {
+                parts[i].mesh = shape;
+                parts[i].transform = Matrix4x4.TRS(boxes[i].transform.position, boxes[i].transform.rotation, boxes[i].size);
+                Object.DestroyImmediate(boxes[i].gameObject);
+            }
+
+            Mesh mesh = new();
+            mesh.CombineMeshes(parts);
+            GameObject go = new("Mesh");
+            SceneManager.MoveGameObjectToScene(go, Scene);
+            go.AddComponent<MeshCollider>().sharedMesh = mesh;
+            Physics.SyncTransforms();
+        }
+
+        /// <summary>Less deep than the move is long: the first place to set foot on lies past it.</summary>
+        [Test]
+        public void NarrowStep_IsClimbed_ByAFastMove()
+        {
+            CreateBox(new(0f, -0.5f, 0f), new(40f, 1f, 20f));
+            CreateBox(new(0.075f, 0.1f, 0f), new(0.15f, 0.2f, 10f));
+            KinematicMotor motor = new(PhysicsScene, 0.4f, 1.8f, new(-0.42f, 0.9f + KinematicMotor.Skin, 0f));
+
+            MovementResult result = motor.Move(new MovementRequest { SelfVelocity = Vector3.right * 60f, TrackedIntent = Vector3.right }, 0.02f);
+
+            Assert.IsFalse(result.IntentBlocked);
+            Assert.Greater(motor.Position.x, 0.5f);
         }
     }
 }

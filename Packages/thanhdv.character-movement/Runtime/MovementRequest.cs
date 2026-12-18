@@ -16,6 +16,12 @@ namespace ThanhDV.CharacterMovement
         /// </summary>
         public Vector3[] CarryDisplacements;
 
+        /// <summary>What the carry comes from, if known. The other colliders of its rigidbody move along with the character.</summary>
+        internal Collider Carrier;
+
+        /// <summary>How far it turns around up in this tick, in degrees, at an even speed.</summary>
+        internal float CarrierTurn;
+
         /// <summary>The part of SelfVelocity that no phase writes. Resolved on its own as well, against the same surfaces.</summary>
         internal Vector3 SideVelocity;
 

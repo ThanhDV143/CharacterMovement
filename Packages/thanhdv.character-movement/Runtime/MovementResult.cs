@@ -2,33 +2,41 @@ using UnityEngine;
 
 namespace ThanhDV.CharacterMovement
 {
-    public readonly struct MovementResult
+    public struct MovementResult
     {
-        public readonly Vector3 ActualDisplacement;
+        public Vector3 ActualDisplacement { get; internal set; }
 
         /// <summary>Persistent self velocity after collisions. Never contains carry.</summary>
-        public readonly Vector3 ResolvedVelocity;
-        public readonly bool IntentBlocked;
+        public Vector3 ResolvedVelocity { get; internal set; }
+        public bool IntentBlocked { get; internal set; }
 
         /// <summary>Walkable collider under the character at the end of the tick, or null.</summary>
-        public readonly Collider Support;
+        public Collider Support { get; internal set; }
+
+        /// <summary>Normal of the ground it stands on, or up without support.</summary>
+        public Vector3 SupportNormal { get; internal set; }
 
         /// <summary>
         /// No support, yet no way down either: the character hangs between faces that are all too steep, and cannot jump.
         /// Steering may free it. If it stays wedged, it is up to the game to help, for example with an impulse.
         /// </summary>
-        public readonly bool Wedged;
+        public bool Wedged { get; internal set; }
 
-        internal readonly Vector3 ResolvedSideVelocity;
+        /// <summary>
+        /// Something moved into the character and there is no free place nearby. It stays where it is, and what happens then is
+        /// up to the game.
+        /// </summary>
+        public bool Crushed { get; internal set; }
 
-        internal MovementResult(Vector3 actualDisplacement, Vector3 resolvedVelocity, bool intentBlocked, Collider support, bool wedged, Vector3 resolvedSideVelocity)
-        {
-            ActualDisplacement = actualDisplacement;
-            ResolvedVelocity = resolvedVelocity;
-            IntentBlocked = intentBlocked;
-            Support = support;
-            Wedged = wedged;
-            ResolvedSideVelocity = resolvedSideVelocity;
-        }
+        internal Vector3 ResolvedSideVelocity { get; set; }
+
+        /// <summary>What of the displacement only kept the character on the ground. Vertical.</summary>
+        internal Vector3 Snap { get; set; }
+
+        /// <summary>The same where a steep face held it up a little and it slid off that face down to the ground.</summary>
+        internal Vector3 Settling { get; set; }
+
+        /// <summary>What of the displacement pushed the character out of something.</summary>
+        internal Vector3 Recovery { get; set; }
     }
 }
