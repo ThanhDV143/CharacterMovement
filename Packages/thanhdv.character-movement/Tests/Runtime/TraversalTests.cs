@@ -647,6 +647,24 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         [Test]
+        public void ColliderPair_IgnoredBetweenTwoTicks_NoLongerCarries()
+        {
+            BoxCollider own = CreateBox(Vector3.up * 50f, Vector3.one);
+            BoxCollider floor = CreateBox(new(0f, -0.5f, 0f), new(10f, 1f, 10f));
+            KinematicMotor motor = CreateMotor(Standing);
+            motor.OwnCollider = own;
+            MovementSimulation simulation = new(motor, Vector3.down * 20f);
+            simulation.Simulate(DeltaTime);
+            Assert.IsTrue(simulation.IsGrounded);
+
+            Physics.IgnoreCollision(own, floor);
+            simulation.Simulate(DeltaTime);
+
+            Assert.IsFalse(simulation.IsGrounded);
+            Assert.Less(simulation.Position.y, Standing.y - 1e-3f);
+        }
+
+        [Test]
         public void ChildOfRotatedBody_IsPushedOutOf_WhereThePhysicsSceneHasIt()
         {
             BoxCollider box = CreateBox(new(2f, 0f, 0f), Vector3.one);

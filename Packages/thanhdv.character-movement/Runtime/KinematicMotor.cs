@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 
 namespace ThanhDV.CharacterMovement
@@ -116,6 +117,9 @@ namespace ThanhDV.CharacterMovement
         private bool isCarryKnown;
         private bool knownCarryClear;
 
+        /// <summary>The last collider that was found to count. Most queries meet the same one as the query before.</summary>
+        private Collider lastCounted;
+
         /// <summary>What rounding has left out of the carry so far. Far from the origin it adds up to a visible drift.</summary>
         private Vector3 carryRest;
 
@@ -195,9 +199,9 @@ namespace ThanhDV.CharacterMovement
             /// <summary>Length of the way up to which it counts.</summary>
             public float End;
 
-            public readonly float GetGap(Vector3 place, float height)
+            public readonly float GetGap(in Vector3 place, float height)
             {
-                return Gap + Vector3.Dot(Normal, place) + Upward * height;
+                return Gap + Dot(Normal, place) + Upward * height;
             }
         }
 
@@ -218,8 +222,10 @@ namespace ThanhDV.CharacterMovement
 
         private struct FloorEdge
         {
-            public Vector3 Place;
             public Vector3 Outward;
+
+            /// <summary>How far out it lies.</summary>
+            public float At;
             public float Height;
             public FloorEnd End;
         }
@@ -231,16 +237,11 @@ namespace ThanhDV.CharacterMovement
             public Vector3 Out;
             public bool IsKnown;
 
-            /// <summary>Radius of the cut through a round of that radius above the place, at the height of the end.</summary>
-            public readonly float GetReach(Vector3 place, float radius)
+            /// <summary>Square of how far the place lies beyond a known end, less than the radius of the round above it.</summary>
+            public readonly float GetSqrBeyond(in Vector3 place, float radius)
             {
-                if (!IsKnown)
-                {
-                    return radius;
-                }
-
-                float beyond = Mathf.Clamp(Vector3.Dot(place - Place, Out), 0f, radius - Skin);
-                return Mathf.Sqrt(radius * radius - beyond * beyond);
+                float beyond = Mathf.Clamp(Dot(place, Out) - Dot(Place, Out), 0f, radius - Skin);
+                return beyond * beyond;
             }
         }
 
@@ -827,6 +828,7 @@ namespace ThanhDV.CharacterMovement
         {
             isGroundKnown = false;
             isCarryKnown = false;
+            lastCounted = null;
         }
 
         /// <summary>Looks for a way down from here, along the surfaces that are in the way. Overwrites the known planes.</summary>
@@ -1701,21 +1703,22 @@ namespace ThanhDV.CharacterMovement
         {
             if (edgeCount < edges.Length)
             {
-                edges[edgeCount++] = new FloorEdge { Place = place, Outward = outward.normalized, Height = height, End = floorEnd };
+                outward = outward.normalized;
+                edges[edgeCount++] = new FloorEdge { Outward = outward, At = Vector3.Dot(place, outward), Height = height, End = floorEnd };
             }
         }
 
         /// <summary>How high the capsule rests where the way has that length, behind the given point of the route.</summary>
         private float GetRestHeight(float length, int point, out Vector3 place)
         {
-            FloorPoint from = route[point];
-            FloorPoint to = route[point + 1];
+            ref readonly FloorPoint from = ref route[point];
+            ref readonly FloorPoint to = ref route[point + 1];
             float part = (length - from.Length) / (to.Length - from.Length);
             place = Vector3.Lerp(from.Place, to.Place, part);
 
             if (float.IsNegativeInfinity(to.Edge))
             {
-                return GetRestHeight(place, Mathf.Lerp(from.Height + from.Lift, to.Height + to.Lift, part), to.End.IsKnown ? to.End : from.End);
+                return GetRestHeight(place, Mathf.Lerp(from.Height + from.Lift, to.Height + to.Lift, part), to.End.IsKnown ? ref to.End : ref from.End);
             }
 
             return length < to.Edge ? GetRestHeight(place, from.Height + from.Lift, from.End) : GetRestHeight(place, to.Height + to.Lift, to.End);
@@ -1725,10 +1728,14 @@ namespace ThanhDV.CharacterMovement
         /// The same where the floor alone would let it rest at that height: an edge behind may hold it higher up. Beyond the end
         /// of a floor the round bottom sinks in beside it.
         /// </summary>
-        private float GetRestHeight(Vector3 place, float height, in FloorEnd floorEnd)
+        private float GetRestHeight(in Vector3 place, float height, in FloorEnd floorEnd)
         {
             float round = Radius + Skin;
-            height += floorEnd.GetReach(place, round) - round;
+
+            if (floorEnd.IsKnown)
+            {
+                height += Mathf.Sqrt(round * round - floorEnd.GetSqrBeyond(place, round)) - round;
+            }
 
             for (int i = 0; i < edgeCount; i++)
             {
@@ -1740,12 +1747,23 @@ namespace ThanhDV.CharacterMovement
                     continue;
                 }
 
-                float aside = Vector3.Dot(place - edge.Place, edge.Outward);
-                float reach = edge.End.GetReach(place, round);
+                float aside = Dot(place, edge.Outward) - edge.At;
 
-                if (aside > 0f && aside < reach)
+                // The round passes the edge without a touch. Most edges are sorted out here, before any root.
+                float above = height + round - edge.Height;
+                above = above > 0f ? above : 0f;
+                float left = round * round - aside * aside;
+
+                if (aside <= 0f || left <= above * above)
                 {
-                    height = Mathf.Max(height, edge.Height - round + Mathf.Sqrt(reach * reach - aside * aside));
+                    continue;
+                }
+
+                left -= edge.End.IsKnown ? edge.End.GetSqrBeyond(place, round) : 0f;
+
+                if (left > above * above)
+                {
+                    height = edge.Height - round + Mathf.Sqrt(left);
                 }
             }
 
@@ -1772,6 +1790,7 @@ namespace ThanhDV.CharacterMovement
             Vector3 left = Vector3.Cross(Up, heading);
             float end = route[routeCount - 1].Length;
             float atStart = GetRestHeight(0f, 0, out _);
+            Vector3 climb = -groundNormal / Vector3.Dot(Up, groundNormal);
 
             for (int i = 0; i < bankCount; i++)
             {
@@ -1784,7 +1803,7 @@ namespace ThanhDV.CharacterMovement
 
                 for (float length = tick; length < last; length += RestStride)
                 {
-                    float angle = GetTurn(banks[i], heading, side, length, tick, atStart, out bool isEven, out _);
+                    float angle = GetTurn(banks[i], heading, side, length, tick, atStart, climb, out bool isEven, out _);
 
                     if (angle > most && angle <= MaxTurn)
                     {
@@ -1812,7 +1831,7 @@ namespace ThanhDV.CharacterMovement
                     for (int sign = -1; sign <= 1; sign += 2)
                     {
                         float length = center + sign * stride;
-                        float angle = length < tick || length >= last ? 0f : GetTurn(banks[i], heading, side, length, tick, atStart, out _, out _);
+                        float angle = length < tick || length >= last ? 0f : GetTurn(banks[i], heading, side, length, tick, atStart, climb, out _, out _);
 
                         if (angle > needed && angle <= MaxTurn)
                         {
@@ -1825,7 +1844,7 @@ namespace ThanhDV.CharacterMovement
                 // The turn itself makes this move shorter, so it may end before the first of these places.
                 for (float length = tick - 0.5f * RestStride; length > tick * Mathf.Cos(needed) && length > 0f; length -= 0.5f * RestStride)
                 {
-                    float angle = GetTurn(banks[i], heading, side, length, tick, atStart, out bool isEven, out _);
+                    float angle = GetTurn(banks[i], heading, side, length, tick, atStart, climb, out bool isEven, out _);
 
                     if (angle > needed && angle <= MaxTurn && !isEven)
                     {
@@ -1838,14 +1857,17 @@ namespace ThanhDV.CharacterMovement
                 across = side;
                 bank = i;
                 at = neededAt;
-                GetTurn(banks[i], heading, side, at, tick, atStart, out _, out rest);
+                GetTurn(banks[i], heading, side, at, tick, atStart, climb, out _, out rest);
             }
 
             return bank >= 0;
         }
 
-        /// <summary>The turn that passes the bank where the way has that length, and where the lower center of the capsule is then.</summary>
-        private float GetTurn(in Bank bank, Vector3 heading, Vector3 side, float length, float tick, float atStart, out bool isEven, out Vector3 passing)
+        /// <summary>
+        /// The turn that passes the bank where the way has that length, and where the lower center of the capsule is then. Zero
+        /// where none is needed.
+        /// </summary>
+        private float GetTurn(in Bank bank, in Vector3 heading, in Vector3 side, float length, float tick, float atStart, in Vector3 climb, out bool isEven, out Vector3 passing)
         {
             int point = 0;
 
@@ -1855,13 +1877,29 @@ namespace ThanhDV.CharacterMovement
             }
 
             float height = GetRestHeight(length, point, out Vector3 place);
+            isEven = true;
+            passing = default;
 
             // Aims at passing the bank, not at grazing it. Not within this very move, or the margin itself would be a push.
             float margin = length > tick ? Skin * (length - tick) / (route[routeCount - 1].Length - tick) : 0f;
-            Vector3 way = place - bank.Out * ((bank.GetGap(place, height) - margin) / bank.Level);
-            isEven = Mathf.Abs(height - atStart - GetClimb(place)) <= EvenTolerance;
-            passing = way + Up * height;
-            return Mathf.Atan2(Vector3.Dot(way, side), Vector3.Dot(way, heading));
+            float room = (bank.GetGap(place, height) - margin) / bank.Level;
+            float aside = Dot(place, side) - room * Dot(bank.Out, side);
+
+            if (aside < 0f)
+            {
+                return 0f;
+            }
+
+            passing = place - bank.Out * room + Up * height;
+            isEven = Mathf.Abs(height - atStart - Dot(place, climb)) <= EvenTolerance;
+            return Mathf.Atan2(aside, Dot(place, heading) - room * Dot(bank.Out, heading));
+        }
+
+        /// <summary>For what runs dozens of times per tick: Mono takes longer to copy the vectors than to multiply them.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float Dot(in Vector3 a, in Vector3 b)
+        {
+            return a.x * b.x + a.y * b.y + a.z * b.z;
         }
 
         /// <summary>Whether a capsule at rest there, with its lower center at that place, would really touch such a bank.</summary>
@@ -1885,6 +1923,17 @@ namespace ThanhDV.CharacterMovement
 
         private bool TryFindNearestRay(Vector3 origin, Vector3 direction, float distance, out RaycastHit nearest)
         {
+            if (!physicsScene.Raycast(origin, direction, out nearest, distance, collisionMask, QueryTriggerInteraction.Ignore))
+            {
+                return false;
+            }
+
+            if (!IsIgnored(nearest.collider))
+            {
+                return true;
+            }
+
+            // Something that does not count hides what is behind it.
             nearest = default;
             bool found = false;
             int count = CastRay(origin, direction, distance);
@@ -3160,15 +3209,22 @@ namespace ThanhDV.CharacterMovement
                 return true;
             }
 
-            if (OwnCollider == null)
+            if (ReferenceEquals(other, lastCounted) || OwnCollider == null)
             {
                 return false;
             }
 
             Rigidbody body = other.attachedRigidbody;
-            return other == OwnCollider
+
+            if (other == OwnCollider
                 || (body != null && (body == OwnCollider.attachedRigidbody || (LeavesMoversAside && MoverRunner.IsMover(body))))
-                || Physics.GetIgnoreCollision(OwnCollider, other);
+                || Physics.GetIgnoreCollision(OwnCollider, other))
+            {
+                return true;
+            }
+
+            lastCounted = other;
+            return false;
         }
 
         private bool IsLeftOut(Collider other)
