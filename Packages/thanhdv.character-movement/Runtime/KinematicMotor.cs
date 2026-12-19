@@ -305,8 +305,9 @@ namespace ThanhDV.CharacterMovement
             SetCarrier(request.Carrier);
             snapped = settled = recovered = Vector3.zero;
             intoStep = Vector3.zero;
+            HasLostPlace = false;
 
-            bool caught = FindComingBy(request.CarryDisplacements, false) ? !TryMoveAmongPlatforms(request, deltaTime) : !TryMoveAlong(request, deltaTime);
+            bool caught = FindComingBy(request, deltaTime, false) ? !TryMoveAmongPlatforms(request, deltaTime) : !TryMoveAlong(request, deltaTime);
             bool crushed = !Depenetrate(Vector3.zero) || caught;
             bool supported = FindGround(out Contact ground, out Vector3 supportNormal);
 
@@ -353,10 +354,10 @@ namespace ThanhDV.CharacterMovement
                 Depenetrate(Vector3.ProjectOnPlane(request.SelfVelocity * deltaTime, Up));
                 MoveSubstep(resolvedVelocity, Vector3.zero, deltaTime);
             }
-            else if (frameFilter == FrameFilter.None && FindComingBy(carry, true))
+            else if (frameFilter == FrameFilter.None && FindComingBy(request, deltaTime, true))
             {
                 // It cannot keep pace with what goes the same way.
-                return TryMoveAmongPlatforms(request, deltaTime);
+                return TryMoveInTurn(request, deltaTime, 0f);
             }
             else
             {
@@ -998,6 +999,10 @@ namespace ThanhDV.CharacterMovement
             // The same without the climb that following the ground adds: that depends on what walls leave of the move.
             Vector3 withoutClimb = Vector3.ProjectOnPlane(approach, Up) + Vector3.Project(carry * share, Up);
 
+            timeLeft = 1f;
+            trailCount = 0;
+            trail[trailCount++] = (Position, 0f);
+
             for (int i = 0; i < MaxSlideIterations; i++)
             {
                 float distance = remaining.magnitude;
@@ -1050,6 +1055,8 @@ namespace ThanhDV.CharacterMovement
                 Position += direction * contact.Distance;
                 remaining -= direction * contact.Distance;
                 withoutClimb *= 1f - contact.Distance / distance;
+                timeLeft *= 1f - contact.Distance / distance;
+                trail[trailCount++] = (Position, 1f - timeLeft);
 
                 if (TryLand(contact, remaining))
                 {
@@ -1059,12 +1066,17 @@ namespace ThanhDV.CharacterMovement
                 {
                     AddObstruction(contact.Normal);
                 }
+                else
+                {
+                    trail[trailCount++] = (Position, 1f - timeLeft);
+                }
 
                 remaining = Constrain(remaining, ref withoutClimb);
             }
 
             // Height gained by following a slope is given back, so running over its crest does not launch the character.
             float climbed = Mathf.Max(0f, Vector3.Dot(Position, Up) - startHeight);
+            trail[trailCount++] = (Position, 1f);
 
             if (grounded && !IsLeavingGround(velocity, groundNormal))
             {
@@ -1101,6 +1113,8 @@ namespace ThanhDV.CharacterMovement
                     }
                 }
             }
+
+            trail[trailCount++] = (Position, 1f);
 
             if (mountedPlane != Vector3.zero && planeCount < planes.Length)
             {
@@ -2278,6 +2292,7 @@ namespace ThanhDV.CharacterMovement
                 groundOffset = GetGroundOffset(landing);
                 remaining = forward - direction * progress;
                 withoutClimb = Vector3.ProjectOnPlane(withoutClimb, Up) * (1f - progress / forwardDistance);
+                timeLeft *= 1f - progress / forwardDistance;
                 return true;
             }
 

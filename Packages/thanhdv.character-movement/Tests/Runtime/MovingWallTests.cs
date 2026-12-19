@@ -397,15 +397,14 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.AreEqual(0f, new Vector2(GetPlace(mover).x, GetPlace(mover).z).magnitude, 1e-3f);
         }
 
+        /// <summary>Of the platform and of the wall, which has to gain on it.</summary>
+        private static readonly (float, float)[] MeetingSpeeds = { (-20f, -5f), (-20f, 0f), (-20f, 20f), (-5f, 0f), (-5f, 20f), (5f, 20f) };
+
         /// <summary>The platform under the character and the wall that meets it both move.</summary>
         [UnityTest]
-        public IEnumerator Wall_MeetsARider([Values(-20f, -5f, 5f, 20f)] float platformSpeed, [Values(-20f, 0f, 20f)] float wallSpeed)
+        public IEnumerator Wall_MeetsARider([ValueSource(nameof(MeetingSpeeds))] (float, float) speeds)
         {
-            if (wallSpeed <= platformSpeed)
-            {
-                Assert.Ignore("They never meet.");
-            }
-
+            (float platformSpeed, float wallSpeed) = speeds;
             MovingPlatform platform = CreateMoving(new(0f, -0.5f, 0f), new(30f, 1f, 8f));
             CharacterMover mover = CreateMover(Vector3.zero);
             MovingPlatform wall = CreateMoving(new(-3f, 1.6f, 0f), new(0.1f, 3f, 6f));
@@ -420,6 +419,29 @@ namespace ThanhDV.CharacterMovement.Tests
             }, w => watched = w);
             AssertClean(watched);
             Assert.AreEqual(Radius + 0.05f, GetPlace(mover).x - (-3f + wallSpeed * ticks * Time.fixedDeltaTime), 0.02f);
+        }
+
+        /// <summary>The wall starts 5 cm behind the character and comes no closer, even if it ends each tick where the character was before.</summary>
+        [UnityTest]
+        public IEnumerator Wall_RightBehindARider_ChangesNothing([Values(20f, -20f)] float wallSpeed)
+        {
+            MovingPlatform platform = CreateMoving(new(0f, -0.5f, 0f), new(30f, 1f, 8f));
+            CharacterMover mover = CreateMover(Vector3.zero);
+            MovingPlatform wall = CreateMoving(new(-0.5f, 1.6f, 0f), new(0.1f, 3f, 6f));
+            float furthest = 0f;
+            Watched watched = default;
+            yield return Run(mover, 20, tick =>
+            {
+                float time = tick * Time.fixedDeltaTime;
+                platform.MoveTo(Origin + new Vector3(20f * time, -0.5f, 0f), Quaternion.identity);
+                wall.MoveTo(Origin + new Vector3(-0.5f + wallSpeed * time, 1.6f, 0f), Quaternion.identity);
+            }, w => watched = w, _ =>
+            {
+                Vector3 place = mover.GetComponent<Rigidbody>().position - platform.GetComponent<Rigidbody>().position;
+                furthest = Mathf.Max(furthest, new Vector2(place.x, place.z).magnitude);
+            });
+            AssertClean(watched);
+            Assert.Less(furthest, 1e-3f, "moved on the platform");
         }
 
         /// <summary>The floor drives over a fast one, close to walls of that.</summary>

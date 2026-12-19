@@ -144,7 +144,7 @@ namespace ThanhDV.CharacterMovement
             LastResult = simulation.Simulate(Time.fixedDeltaTime, input, carry, turn);
             jumpTimeLeft = LastResult.Jumped ? 0f : jumpTimeLeft - Time.fixedDeltaTime;
             airTime = LastResult.Jumped ? float.PositiveInfinity : airTime;
-            Contact.Begin(start, simulation.Position, simulation.SelfVelocity * Time.fixedDeltaTime, motor.Up, carry == null && !motor.HasMetPlatform);
+            Contact.Begin(start, simulation.Position, simulation.SelfVelocity * Time.fixedDeltaTime, motor.Up, carry == null && !motor.HasLostPlace);
             contactSupport = LastResult.Support;
             contactNormal = LastResult.SupportNormal;
         }

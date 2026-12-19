@@ -16,6 +16,9 @@ namespace ThanhDV.CharacterMovement
         /// <summary>How far the straight pieces of a rider's way may lie inside the arc it describes.</summary>
         private const float ArcTolerance = 2e-3f;
 
+        /// <summary>How far anything on it may move by turning before that counts. Only for rounding errors.</summary>
+        private const float TurnTolerance = 1e-4f;
+
         // One path for every power of two. Only filled and used within the move of one character.
         private static readonly Vector3[][] Paths = { new Vector3[1], new Vector3[2], new Vector3[4], new Vector3[8], new Vector3[16], new Vector3[32], new Vector3[64] };
         private static readonly List<MovingPlatform> Teleported = new();
@@ -309,6 +312,9 @@ namespace ThanhDV.CharacterMovement
         {
             return (point - end.position).magnitude <= extent + distance;
         }
+
+        /// <summary>Whether it goes straight without turning, so that everything on it goes the same way.</summary>
+        internal bool GoesStraight => angle * extent < TurnTolerance;
 
         /// <summary>In how many pieces the way past a point has to be cut, so that it follows the arc.</summary>
         internal int GetPieceCount(Vector3 point)

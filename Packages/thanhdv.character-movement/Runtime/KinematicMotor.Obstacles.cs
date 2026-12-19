@@ -15,8 +15,13 @@ namespace ThanhDV.CharacterMovement
         private FrameFilter frameFilter;
         private Component filteredFrame;
 
-        /// <summary>Whether a platform that the character does not stand on may have pushed it in the last move.</summary>
-        internal bool HasMetPlatform => comingBy.Count > 0;
+        // Where the character was at which share of the last substep. Straight in between.
+        private readonly (Vector3 Place, float Time)[] trail = new (Vector3, float)[2 * MaxSlideIterations + 3];
+        private int trailCount;
+        private float timeLeft;
+
+        /// <summary>Whether a platform that the character does not stand on has met it in the last move, or come through the place where that began.</summary>
+        internal bool HasLostPlace { get; private set; }
 
         /// <summary>Which platforms the queries leave out. They all stand at the end of their way already.</summary>
         private enum FrameFilter
@@ -48,12 +53,15 @@ namespace ThanhDV.CharacterMovement
             ForgetPlace();
         }
 
-        /// <summary>Looks for platforms that may reach the character while it is carried along.</summary>
+        /// <summary>Looks for platforms that may reach the character while it is carried along, or that it may reach by itself.</summary>
         /// <param name="staysBehind">Whether the world may stop the character on its way.</param>
-        private bool FindComingBy(Vector3[] carry, bool staysBehind)
+        private bool FindComingBy(in MovementRequest request, float deltaTime, bool staysBehind)
         {
             comingBy.Clear();
-            Vector3 carried = Position + Sum(carry);
+            Vector3 carried = Position + Sum(request.CarryDisplacements);
+
+            // Uphill the way is longer than the velocity says.
+            float ownWay = HasCarry(request) ? 0f : request.SelfVelocity.magnitude * deltaTime / minWalkableDot;
             float reach = 0f;
 
             foreach (MovingPlatform platform in MovingPlatform.OnTheirWay)
@@ -64,7 +72,7 @@ namespace ThanhDV.CharacterMovement
                 }
 
                 Vector3 passed = platform.ToEnd(Position);
-                float way = (passed - carried).magnitude;
+                float way = Mathf.Max((passed - carried).magnitude, ownWay);
 
                 if (staysBehind)
                 {
@@ -97,10 +105,192 @@ namespace ThanhDV.CharacterMovement
         }
 
         /// <summary>
+        /// Both at the same time as far as that goes: until the character meets the one platform that comes by. Anything else, and
+        /// what is left of the tick then, is done in turn. False when the character is crushed.
+        /// </summary>
+        private bool TryMoveAmongPlatforms(in MovementRequest request, float deltaTime)
+        {
+            MovingPlatform platform = comingBy[0];
+
+            if (HasCarry(request) || comingBy.Count > 1 || !platform.GoesStraight)
+            {
+                return TryMoveInTurn(request, deltaTime, 0f);
+            }
+
+            Vector3 start = Position;
+            bool stood = FindGround(out _, out Vector3 normal) && !IsLeavingGround(request.SelfVelocity, normal);
+
+            // Only the platform moves then, so there is nothing to miss. Gravity goes on while the character stands.
+            if ((stood ? RemoveDownward(request.SelfVelocity) : request.SelfVelocity).magnitude * deltaTime <= MinMove)
+            {
+                return TryMoveInTurn(request, deltaTime, 0f);
+            }
+
+            MoveUnhindered(request, deltaTime);
+            SetFrameFilter(FrameFilter.AllButOne, platform);
+            bool isMet = TryFindMeeting(platform, Vector3.zero, out float share, out Vector3 place, out Contact met);
+            bool isFloor = isMet && !stood && Vector3.Dot(request.SelfVelocity, Up) < 0f && IsGroundAt(place, ref met, out normal);
+
+            // On an edge, whether the character gets a hold depends on where the platform ends up.
+            bool isLanding = isFloor && IsWalkable(met.Normal);
+
+            // What is low enough to step on is none, and neither is a floor.
+            bool isWall = isMet && !isFloor && !IsWalkable(met.Normal)
+                && (!stood || TryFindMeeting(platform, Up * stepHeight, out _, out _, out _));
+            SetFrameFilter(FrameFilter.None);
+
+            if (!isMet && TryStayUnhindered(platform, stood))
+            {
+                HasLostPlace = IsInTheWay(platform, start);
+                return true;
+            }
+
+            StartAgain(start, request);
+
+            if (!isWall && !isLanding)
+            {
+                return TryMoveInTurn(request, deltaTime, 0f);
+            }
+
+            HasLostPlace = true;
+            MoveUnhindered(request, deltaTime * share);
+            SetFrameFilter(FrameFilter.None);
+            Vector3 platformVelocity = (platform.ToEnd(Position) - Position) / deltaTime;
+
+            if (isWall)
+            {
+                StopAtPlatform(met.Normal, platformVelocity, deltaTime);
+            }
+            else
+            {
+                LandOnPlatform(normal, platformVelocity);
+            }
+
+            return TryMoveInTurn(new MovementRequest { SelfVelocity = resolvedVelocity }, deltaTime * (1f - share), share);
+        }
+
+        /// <summary>The platform is not in the way. But where the ground has ended, it may be the next one to stand on.</summary>
+        private bool TryStayUnhindered(MovingPlatform platform, bool stood)
+        {
+            bool isOnGround = FindGround(out Contact ground, out _);
+
+            if (isOnGround ? MovingPlatform.GetFrame(ground.Collider) != platform : !stood)
+            {
+                return true;
+            }
+
+            if (!isOnGround && !FindGroundAt(Position, stepHeight, out ground, out _, out Contact blocker))
+            {
+                return blocker.Collider == null || MovingPlatform.GetFrame(blocker.Collider) != platform;
+            }
+
+            // It has used up some of the skin, so the character has to give way.
+            if (ground.Distance <= 0f)
+            {
+                return false;
+            }
+
+            if (stood)
+            {
+                Position -= Up * ground.Distance;
+                snapped -= Up * ground.Distance;
+            }
+
+            return true;
+        }
+
+        /// <summary>Whether the platform would have met the character if that had stayed where it was.</summary>
+        private bool IsInTheWay(MovingPlatform platform, Vector3 place)
+        {
+            SetFrameFilter(FrameFilter.AllButOne, platform);
+            Vector3 from = platform.ToEnd(place);
+            bool isInTheWay = FindContact(from, (place - from).normalized, (place - from).magnitude, out _);
+            SetFrameFilter(FrameFilter.None);
+            return isInTheWay;
+        }
+
+        private static bool HasCarry(in MovementRequest request)
+        {
+            return request.CarryDisplacements != null && request.CarryDisplacements.Length > 0;
+        }
+
+        /// <summary>Behind a platform that goes away, the character keeps as much of its velocity as it takes to stay behind it.</summary>
+        private void StopAtPlatform(Vector3 normal, Vector3 platformVelocity, float deltaTime)
+        {
+            Vector3 before = resolvedVelocity;
+            AddObstruction(normal);
+            Vector3 lost = before - resolvedVelocity;
+            float into = -Vector3.Dot(lost.normalized, normal);
+
+            // Not quite as fast, or rounding errors would let it run into the platform and stop after all.
+            float away = -Vector3.Dot(platformVelocity, normal) - ContactMargin / deltaTime;
+
+            if (into > 0f && away > 0f)
+            {
+                resolvedVelocity += lost.normalized * Mathf.Min(lost.magnitude, away / into);
+            }
+        }
+
+        /// <summary>The fall ends there, except for what it takes to stay on a surface that goes down below the character.</summary>
+        private void LandOnPlatform(Vector3 normal, Vector3 platformVelocity)
+        {
+            float fall = Vector3.Dot(resolvedVelocity, Up);
+            groundNormal = normal;
+            ApplyGroundContact();
+            float sink = Vector3.Dot(platformVelocity - resolvedVelocity, normal) / Vector3.Dot(normal, Up);
+            resolvedVelocity += Up * Mathf.Min(0f, Mathf.Max(fall, sink));
+        }
+
+        /// <summary>As if the platforms that come by were not there. Their filter stays set.</summary>
+        private void MoveUnhindered(in MovementRequest request, float deltaTime)
+        {
+            SetFrameFilter(FrameFilter.Moving);
+            TryMoveAlong(request, deltaTime);
+        }
+
+        private void StartAgain(Vector3 start, in MovementRequest request)
+        {
+            Position = start;
+            resolvedVelocity = request.SelfVelocity;
+            sideVelocity = request.SideVelocity;
+            intentBlocked = false;
+            snapped = settled = recovered = Vector3.zero;
+            ForgetPlace();
+        }
+
+        /// <summary>When the character meets the platform on the way that it has just gone, as a share of the tick.</summary>
+        /// <param name="place">Where it is then, next to the platform at the end of its way.</param>
+        private bool TryFindMeeting(MovingPlatform platform, Vector3 offset, out float share, out Vector3 place, out Contact contact)
+        {
+            for (int i = 1; i < trailCount; i++)
+            {
+                (Vector3 from, float time) = trail[i - 1];
+                (Vector3 to, float nextTime) = trail[i];
+                place = platform.ToEnd(from + offset, time);
+                Vector3 move = platform.ToEnd(to + offset, nextTime) - place;
+                float length = move.magnitude;
+
+                if (length > MinMove && FindContact(place, move / length, length, out contact))
+                {
+                    share = Mathf.Lerp(time, nextTime, contact.Distance / length);
+                    place += move * (contact.Distance / length);
+                    contact.Distance = 0f;
+                    return true;
+                }
+            }
+
+            share = 0f;
+            place = default;
+            contact = default;
+            return false;
+        }
+
+        /// <summary>
         /// One after the other: the platform carries the character, what comes by pushes it out of the way, and it walks where
         /// everything has arrived. So nothing gets past it unnoticed. False when it is crushed.
         /// </summary>
-        private bool TryMoveAmongPlatforms(in MovementRequest request, float deltaTime)
+        /// <param name="since">The share of the platforms' way that is over already.</param>
+        private bool TryMoveInTurn(in MovementRequest request, float deltaTime, float since)
         {
             Vector3 start = Position;
             Vector3[] carry = request.CarryDisplacements;
@@ -131,7 +321,7 @@ namespace ThanhDV.CharacterMovement
 
                 foreach (MovingPlatform platform in comingBy)
                 {
-                    hasGivenWay &= TryGiveWay(platform, start, carried, carry, stands, deltaTime);
+                    hasGivenWay &= TryGiveWay(platform, start, carried, carry, stands, deltaTime, since);
                 }
 
                 if (comingBy.Count == 1)
@@ -157,13 +347,13 @@ namespace ThanhDV.CharacterMovement
         /// Seen from the platform, the character moves towards it. There it slides along what it meets, and where that leads is
         /// where the platform pushes it. False when the world leaves no way to give in.
         /// </summary>
-        private bool TryGiveWay(MovingPlatform platform, Vector3 start, Vector3 carried, Vector3[] carry, bool stands, float deltaTime)
+        private bool TryGiveWay(MovingPlatform platform, Vector3 start, Vector3 carried, Vector3[] carry, bool stands, float deltaTime, float since)
         {
             int count = Mathf.Max(platform.GetPieceCount(start), carry == null ? 1 : carry.Length);
             bool isCarried = (carried - start - Sum(carry)).magnitude < ContactMargin;
             Vector3 pushedBefore = Position - carried;
             Vector3 pushed = Vector3.zero;
-            Vector3 place = platform.ToEnd(start);
+            Vector3 place = platform.ToEnd(start, since);
             bool isMet = false;
             SetFrameFilter(FrameFilter.AllButOne, platform);
 
@@ -171,10 +361,12 @@ namespace ThanhDV.CharacterMovement
             {
                 float share = (float)i / count;
                 Vector3 way = start + (isCarried ? GetCarried(carry, share) : (carried - start) * share) + pushedBefore * share;
-                isMet |= SlideAlongPlatform(ref place, platform.ToEnd(way + pushed, share), stands);
-                pushed = platform.FromEnd(place, share) - way;
+                float passed = Mathf.Lerp(since, 1f, share);
+                isMet |= SlideAlongPlatform(ref place, platform.ToEnd(way + pushed, passed), stands);
+                pushed = platform.FromEnd(place, passed) - way;
             }
 
+            HasLostPlace |= isMet;
             Vector3 push = isMet ? place - Position : Vector3.zero;
             float depth = 0f;
 
