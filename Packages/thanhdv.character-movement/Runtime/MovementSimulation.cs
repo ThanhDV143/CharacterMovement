@@ -20,14 +20,16 @@ namespace ThanhDV.CharacterMovement
 
         // Slope that the character jumped off and still rises from. Up when there is none.
         private Vector3 jumpedOffNormal;
-        private Collider support;
 
         public Vector3 SelfVelocity { get; private set; }
         public VelocityPhase ActivePhase { get; private set; }
         public Vector3 Position => motor.Position;
 
+        /// <summary>What it stood on at the end of the last tick, or null.</summary>
+        internal Collider Support { get; private set; }
+
         /// <summary>Supported at the end of the last tick and not moving up.</summary>
-        public bool IsGrounded => support != null && !IsRising;
+        public bool IsGrounded => Support != null && !IsRising;
 
         private bool IsRising => Vector3.Dot(SelfVelocity, motor.Up) > SpeedTolerance;
 
@@ -63,7 +65,7 @@ namespace ThanhDV.CharacterMovement
             motor.Position = position;
             SelfVelocity = Vector3.zero;
             ActivePhase = null;
-            support = null;
+            Support = null;
             pendingAcceleration = Vector3.zero;
             pendingImpulse = Vector3.zero;
         }
@@ -79,7 +81,7 @@ namespace ThanhDV.CharacterMovement
             VelocityPhase phase = ActivePhase;
 
             // Checked again: the ground or the character may have been moved since the last tick.
-            bool supported = motor.FindSupportAfterCarry(carryDisplacements, deltaTime, out Vector3 groundNormal, support, carrierTurn) != null;
+            bool supported = motor.FindSupportAfterCarry(carryDisplacements, deltaTime, out Vector3 groundNormal, Support, carrierTurn) != null;
             bool grounded = supported && !IsRising;
             bool jumps = phase == null && grounded && input.Jump;
             Vector3 velocity = SelfVelocity;
@@ -141,14 +143,14 @@ namespace ThanhDV.CharacterMovement
                 SelfVelocity = velocity,
                 TrackedIntent = phase == null ? Vector3.zero : phase.Direction,
                 CarryDisplacements = carryDisplacements,
-                Carrier = support,
+                Carrier = Support,
                 CarrierTurn = carrierTurn,
                 SideVelocity = phase == null ? Vector3.zero : Vector3.ProjectOnPlane(velocity, phase.Direction),
                 StopsOnContact = phase != null && phase.EndOnContact,
             };
             MovementResult result = motor.MoveInSameTick(request, deltaTime);
             SelfVelocity = result.ResolvedVelocity;
-            support = result.Support;
+            Support = result.Support;
 
             // What locomotion gained in the jump tick turns into climb speed only now, as far as no wall has taken it away.
             if (jumps && locomotion.KeepClimbSpeed && IsRising)
@@ -170,6 +172,32 @@ namespace ThanhDV.CharacterMovement
             }
 
             return result;
+        }
+
+        /// <summary>After the character was moved aside by another one. What it still walks then is what that one has left of it.</summary>
+        internal void EndContact(Vector3 selfVelocity, Collider support, Vector3 supportNormal, ref MovementResult result)
+        {
+            Vector3 lost = SelfVelocity - selfVelocity;
+            SelfVelocity = result.ResolvedVelocity = selfVelocity;
+            Support = result.Support = support;
+            result.SupportNormal = support == null ? motor.Up : supportNormal;
+
+            if (lost == Vector3.zero || ActivePhase == null)
+            {
+                return;
+            }
+
+            sideVelocity -= Vector3.ProjectOnPlane(lost, ActivePhase.Direction);
+
+            if (Vector3.Dot(lost, ActivePhase.Direction) > SpeedTolerance)
+            {
+                result.IntentBlocked = true;
+
+                if (ActivePhase.EndOnContact)
+                {
+                    ActivePhase = null;
+                }
+            }
         }
 
         private Vector3 ApplyLocomotion(Vector3 velocity, in MovementInput input, bool grounded, Vector3 surfaceNormal, float deltaTime)

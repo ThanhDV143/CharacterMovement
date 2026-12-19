@@ -4,9 +4,9 @@ using UnityEngine;
 namespace ThanhDV.CharacterMovement
 {
     /// <summary>
-    /// Moves a capsule through a physics scene. Only knows world-space vectors: no phases, no platforms.
+    /// Moves a capsule through a physics scene. Only knows world-space vectors: no phases, and of platforms only what moves as one.
     /// </summary>
-    public sealed class KinematicMotor
+    public sealed partial class KinematicMotor
     {
         /// <summary>Gap the motor aims for. Grazing a surface can shrink it to nothing, within rounding error.</summary>
         internal const float Skin = 0.005f;
@@ -16,6 +16,9 @@ namespace ThanhDV.CharacterMovement
         /// while ComputePenetration does not report it yet, so without a margin the capsule could pass through.
         /// </summary>
         private const float ContactMargin = 5e-4f;
+
+        /// <summary>What is left of the skin where two surfaces are too close for all of it.</summary>
+        private const float NarrowSkin = 1e-3f;
 
         /// <summary>
         /// How much farther than its move a bare capsule on the ground is cast. The flatter it approaches a surface, the longer
@@ -76,7 +79,7 @@ namespace ThanhDV.CharacterMovement
         private readonly int collisionMask;
         private readonly Quaternion rotation;
         private readonly Vector3 capOffset;
-        private readonly Vector3[] planes = new Vector3[MaxSlideIterations];
+        private readonly Vector3[] planes = new Vector3[MaxSlideIterations + 1];
         private readonly Vector3[] snapPlanes = new Vector3[MaxSlideIterations];
         private readonly Bank[] banks = new Bank[8];
         private readonly FloorPoint[] route = new FloorPoint[16];
@@ -113,7 +116,13 @@ namespace ThanhDV.CharacterMovement
         private bool isCarryKnown;
         private bool knownCarryClear;
 
+        /// <summary>What rounding has left out of the carry so far. Far from the origin it adds up to a visible drift.</summary>
+        private Vector3 carryRest;
+
         private Collider carrier;
+
+        /// <summary>What has the same frame as the carrier moves along with the character. Null when the carrier has no rigidbody.</summary>
+        private Component carrierFrame;
         private CarrierFilter carrierFilter;
 
         /// <summary>
@@ -138,13 +147,19 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Capsule center. Setting it teleports: nothing in between is checked.</summary>
         public Vector3 Position { get; set; }
 
+        /// <summary>Center of the round bottom. It keeps its distance to the ground when that tilts.</summary>
+        internal Vector3 LowerCenter => Position - capOffset;
+
         /// <summary>
         /// The character's own collider, if it has one. The motor passes through it, through every collider on the same
         /// rigidbody, and through pairs set with Physics.IgnoreCollision.
         /// </summary>
         public Collider OwnCollider { get; set; }
 
-        /// <summary>Which colliders of the body that carries the character the queries leave out.</summary>
+        /// <summary>Whether characters are not in the way, because all of them get out of each other's way after they have moved.</summary>
+        internal bool LeavesMoversAside { get; set; }
+
+        /// <summary>Which colliders of the platform that carries the character the queries leave out.</summary>
         private enum CarrierFilter
         {
             None,
@@ -280,27 +295,73 @@ namespace ThanhDV.CharacterMovement
             }
 
             Vector3 start = Position;
-            Vector3[] carry = request.CarryDisplacements;
 
             trackedIntent = request.TrackedIntent.normalized;
             resolvedVelocity = request.SelfVelocity;
             sideVelocity = request.SideVelocity;
             intentBlocked = false;
             stopsOnContact = request.StopsOnContact;
-            carrier = request.Carrier;
+            SetCarrier(request.Carrier);
             snapped = settled = recovered = Vector3.zero;
-            bool caught = false;
             intoStep = Vector3.zero;
 
-            if (carry == null || carry.Length == 0 || TryRideAlong(carry, request.CarrierTurn, deltaTime))
+            bool caught = FindComingBy(request.CarryDisplacements, false) ? !TryMoveAmongPlatforms(request, deltaTime) : !TryMoveAlong(request, deltaTime);
+            bool crushed = !Depenetrate(Vector3.zero) || caught;
+            bool supported = FindGround(out Contact ground, out Vector3 supportNormal);
+
+            if (supported && !IsLeavingGround(resolvedVelocity, supportNormal))
             {
+                resolvedVelocity = RemoveDownward(resolvedVelocity);
+            }
+
+            // Not while rising: the simulation still needs the planes of this move then.
+            bool rising = Vector3.Dot(resolvedVelocity, Up) > SpeedTolerance;
+
+            return new MovementResult
+            {
+                ActualDisplacement = Position - start,
+                ResolvedVelocity = resolvedVelocity,
+                IntentBlocked = intentBlocked,
+                Support = supported ? ground.Collider : null,
+                SupportNormal = supported ? supportNormal : Up,
+                Wedged = !supported && !rising && !CanDescend(),
+                Crushed = crushed,
+                ResolvedSideVelocity = sideVelocity,
+                Snap = snapped,
+                Settling = settled,
+                Recovery = recovered,
+            };
+        }
+
+        /// <summary>Moves the character with the platform that carries it, and by itself. False when something mounted there crushes it.</summary>
+        private bool TryMoveAlong(in MovementRequest request, float deltaTime)
+        {
+            Vector3 start = Position;
+            Vector3[] carry = request.CarryDisplacements;
+            bool caught = false;
+
+            if (carry == null || carry.Length == 0)
+            {
+                carryRest = Vector3.zero;
                 Depenetrate(Vector3.ProjectOnPlane(request.SelfVelocity * deltaTime, Up));
                 MoveSubstep(resolvedVelocity, Vector3.zero, deltaTime);
+            }
+            else if (TryRideAlong(carry, request.CarrierTurn, deltaTime))
+            {
+                carryRest += Sum(carry) - (Position - start);
+                Depenetrate(Vector3.ProjectOnPlane(request.SelfVelocity * deltaTime, Up));
+                MoveSubstep(resolvedVelocity, Vector3.zero, deltaTime);
+            }
+            else if (frameFilter == FrameFilter.None && FindComingBy(carry, true))
+            {
+                // It cannot keep pace with what goes the same way.
+                return TryMoveAmongPlatforms(request, deltaTime);
             }
             else
             {
                 Vector3 whole = Sum(carry);
-                bool hasMounted = carrier != null && carrier.attachedRigidbody != null;
+                carryRest = Vector3.zero;
+                bool hasMounted = carrierFrame != null;
                 carrierFilter = hasMounted ? CarrierFilter.Mounted : CarrierFilter.None;
 
                 // A platform is already at its end pose, so it may overlap its rider until the carry is done.
@@ -332,31 +393,7 @@ namespace ThanhDV.CharacterMovement
                 }
             }
 
-            bool crushed = !Depenetrate(Vector3.zero) || caught;
-            bool supported = FindGround(out Contact ground, out Vector3 supportNormal);
-
-            if (supported && !IsLeavingGround(resolvedVelocity, supportNormal))
-            {
-                resolvedVelocity = RemoveDownward(resolvedVelocity);
-            }
-
-            // Not while rising: the simulation still needs the planes of this move then.
-            bool rising = Vector3.Dot(resolvedVelocity, Up) > SpeedTolerance;
-
-            return new MovementResult
-            {
-                ActualDisplacement = Position - start,
-                ResolvedVelocity = resolvedVelocity,
-                IntentBlocked = intentBlocked,
-                Support = supported ? ground.Collider : null,
-                SupportNormal = supported ? supportNormal : Up,
-                Wedged = !supported && !rising && !CanDescend(),
-                Crushed = crushed,
-                ResolvedSideVelocity = sideVelocity,
-                Snap = snapped,
-                Settling = settled,
-                Recovery = recovered,
-            };
+            return !caught;
         }
 
         /// <summary>Moves the character with its platform while it walks. False when something mounted on the platform crushes it.</summary>
@@ -405,7 +442,7 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            Position += Sum(carry);
+            Position += Sum(carry) + carryRest;
 
             if (FindGround(out _, out groundNormal))
             {
@@ -461,7 +498,7 @@ namespace ThanhDV.CharacterMovement
             normal = Vector3.zero;
             share = 1f;
 
-            if (carrier == null || carrier.attachedRigidbody == null || distance <= MinMove)
+            if (carrierFrame == null || distance <= MinMove)
             {
                 return selfMove;
             }
@@ -634,7 +671,7 @@ namespace ThanhDV.CharacterMovement
         /// </summary>
         private bool IsClearOfMounted(Vector3 selfMove, float turn, int count)
         {
-            if (turn == 0f || carrier == null || carrier.attachedRigidbody == null)
+            if (turn == 0f || carrierFrame == null)
             {
                 return true;
             }
@@ -780,6 +817,12 @@ namespace ThanhDV.CharacterMovement
             return !isStopped;
         }
 
+        private void SetCarrier(Collider value)
+        {
+            carrier = value;
+            carrierFrame = MovingPlatform.GetFrame(value);
+        }
+
         private void ForgetPlace()
         {
             isGroundKnown = false;
@@ -818,7 +861,7 @@ namespace ThanhDV.CharacterMovement
 
             if (carry != null && carry.Length > 0)
             {
-                carrier = carriedBy;
+                SetCarrier(carriedBy);
                 resolvedVelocity = Vector3.zero;
 
                 if (!TryRideAlong(carry, turn, deltaTime))
@@ -830,6 +873,34 @@ namespace ThanhDV.CharacterMovement
             Collider support = FindSupport(out normal);
             Position = start;
             return support;
+        }
+
+        internal bool IsInSameWorld(KinematicMotor other)
+        {
+            return physicsScene == other.physicsScene;
+        }
+
+        internal bool Sees(int layer)
+        {
+            return (collisionMask & (1 << layer)) != 0;
+        }
+
+        /// <summary>Moves the character aside, after its own move and as far as the world lets it. Returns what it stands on then.</summary>
+        /// <param name="velocity">It does not move by this here, but one that leaves the ground is not put down on it again.</param>
+        internal Collider Shift(Vector3 displacement, Vector3 velocity, out Vector3 normal)
+        {
+            ForgetPlace();
+            trackedIntent = resolvedVelocity = sideVelocity = Vector3.zero;
+            MoveSubstep(velocity, displacement, 0f);
+            Depenetrate(Vector3.zero);
+            return FindSupport(out normal);
+        }
+
+        /// <summary>After the character was put somewhere else.</summary>
+        internal Collider FindSupportHere(out Vector3 normal)
+        {
+            ForgetPlace();
+            return FindSupport(out normal);
         }
 
         private Collider FindSupport(out Vector3 normal)
@@ -2372,7 +2443,7 @@ namespace ThanhDV.CharacterMovement
 
         private bool FindGround(out Contact contact, out Vector3 normal)
         {
-            if (isGroundKnown && carrierFilter == CarrierFilter.None && Position.Equals(knownPlace))
+            if (isGroundKnown && carrierFilter == CarrierFilter.None && frameFilter == FrameFilter.None && Position.Equals(knownPlace))
             {
                 contact = knownGround;
                 normal = knownNormal;
@@ -2395,7 +2466,7 @@ namespace ThanhDV.CharacterMovement
         private void KnowGround(bool supported, in Contact contact, Vector3 normal)
         {
             // Only with everything that is there.
-            isGroundKnown = carrierFilter == CarrierFilter.None;
+            isGroundKnown = carrierFilter == CarrierFilter.None && frameFilter == FrameFilter.None;
             knownSupport = supported;
             knownPlace = Position;
             knownGround = contact;
@@ -3057,6 +3128,11 @@ namespace ThanhDV.CharacterMovement
 
         private bool IsIgnored(Collider other)
         {
+            if (frameFilter != FrameFilter.None && IsOtherFrame(other))
+            {
+                return true;
+            }
+
             if (carrierFilter != CarrierFilter.None && IsLeftOut(other))
             {
                 return true;
@@ -3067,9 +3143,9 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            Rigidbody body = OwnCollider.attachedRigidbody;
+            Rigidbody body = other.attachedRigidbody;
             return other == OwnCollider
-                || (body != null && other.attachedRigidbody == body)
+                || (body != null && (body == OwnCollider.attachedRigidbody || (LeavesMoversAside && MoverRunner.IsMover(body))))
                 || Physics.GetIgnoreCollision(OwnCollider, other);
         }
 
@@ -3080,7 +3156,7 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            bool isMounted = other != carrier && carrier.attachedRigidbody != null && other.attachedRigidbody == carrier.attachedRigidbody;
+            bool isMounted = other != carrier && carrierFrame != null && MovingPlatform.GetFrame(other) == carrierFrame;
             return carrierFilter == CarrierFilter.AllButMounted ? !isMounted : isMounted || (carrierFilter == CarrierFilter.Whole && other == carrier);
         }
 
@@ -3099,21 +3175,27 @@ namespace ThanhDV.CharacterMovement
             }
         }
 
-        /// <summary>False when there is no free place nearby.</summary>
+        /// <summary>False when there is no free place nearby. In a narrow one the skin gives way.</summary>
         private bool Depenetrate(Vector3 expectedMove)
         {
+            return TryDepenetrate(expectedMove, ContactMargin, Skin, out bool isInside) || (!isInside && TryDepenetrate(expectedMove, 0f, NarrowSkin, out _));
+        }
+
+        private bool TryDepenetrate(Vector3 expectedMove, float margin, float skin, out bool isInside)
+        {
             Vector3 start = Position;
+            isInside = false;
 
             // One pass more than the limit, to see whether the last push was enough.
             for (int iteration = 0; iteration <= MaxDepenetrationIterations; iteration++)
             {
                 bool moved = false;
-                bool isInside = false;
-                int count = Overlap(Position);
+                isInside = false;
+                int count = Overlap(Position, margin);
 
                 for (int i = 0; i < count; i++)
                 {
-                    if (!ComputePenetration(Position, overlaps[i], ContactMargin, out Vector3 normal, out float depth))
+                    if (!ComputePenetration(Position, overlaps[i], margin, out Vector3 normal, out float depth))
                     {
                         // Inside a mesh, PhysX may find the overlap but no way out of it. For a convex one the overlap is wrong.
                         isInside |= !IsConvex(overlaps[i]) && !IsIgnored(overlaps[i]);
@@ -3122,7 +3204,7 @@ namespace ThanhDV.CharacterMovement
 
                     // The move is not expected to clear what these pushes add: between two surfaces, each push would
                     // then press the character further into the other one.
-                    float push = depth + Skin;
+                    float push = depth + skin;
                     float added = Mathf.Max(0f, Vector3.Dot(start - Position, normal));
                     push -= Mathf.Clamp(Vector3.Dot(expectedMove, normal), 0f, Mathf.Max(0f, push - added));
 

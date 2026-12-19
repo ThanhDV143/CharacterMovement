@@ -4,24 +4,37 @@ using UnityEngine;
 namespace ThanhDV.CharacterMovement
 {
     /// <summary>
-    /// Moves every character in one go. With a FixedUpdate of their own, other scripts or a physics step could run while
-    /// some have moved and others have not.
+    /// Moves every platform and every character in one go. With a FixedUpdate of their own, other scripts or a physics step
+    /// could run while some have moved and others have not. Late, so that what scripts say in their FixedUpdate counts at once.
     /// </summary>
+    [DefaultExecutionOrder(500)]
     internal sealed class MoverRunner : MonoBehaviour
     {
+        private static readonly List<MovingPlatform> Platforms = new();
         private static readonly List<CharacterMover> Movers = new();
+
+        /// <summary>Those that take part in this tick. What scripts add or remove meanwhile counts from the next one on.</summary>
+        private static readonly List<CharacterMover> Moving = new();
+        private static readonly HashSet<Rigidbody> Bodies = new();
         private static MoverRunner instance;
+
+        private int tick;
+
+        public static void Add(MovingPlatform platform)
+        {
+            CreateInstance();
+            Platforms.Add(platform);
+        }
 
         public static void Add(CharacterMover mover)
         {
-            if (instance == null)
-            {
-                GameObject go = new("CharacterMover.Runner") { hideFlags = HideFlags.HideInHierarchy };
-                DontDestroyOnLoad(go);
-                instance = go.AddComponent<MoverRunner>();
-            }
-
+            CreateInstance();
             Movers.Add(mover);
+        }
+
+        public static void Remove(MovingPlatform platform)
+        {
+            Platforms.Remove(platform);
         }
 
         public static void Remove(CharacterMover mover)
@@ -29,17 +42,61 @@ namespace ThanhDV.CharacterMovement
             Movers.Remove(mover);
         }
 
+        public static bool IsMover(Rigidbody body)
+        {
+            return Bodies.Contains(body);
+        }
+
+        private static void CreateInstance()
+        {
+            if (instance == null)
+            {
+                GameObject go = new("CharacterMover.Runner") { hideFlags = HideFlags.HideInHierarchy };
+                DontDestroyOnLoad(go);
+                instance = go.AddComponent<MoverRunner>();
+            }
+        }
+
         private void FixedUpdate()
         {
-            foreach (CharacterMover mover in Movers)
+            tick++;
+            MovingPlatform.BeginTick();
+
+            foreach (MovingPlatform platform in Platforms)
+            {
+                platform.Tick(tick);
+            }
+
+            Moving.Clear();
+            Moving.AddRange(Movers);
+            Bodies.Clear();
+
+            foreach (CharacterMover mover in Moving)
+            {
+                Bodies.Add(mover.Body);
+            }
+
+            foreach (CharacterMover mover in Moving)
             {
                 mover.Tick();
             }
 
-            foreach (CharacterMover mover in Movers)
+            CharacterContacts.Solve(Moving, Time.fixedDeltaTime);
+
+            foreach (CharacterMover mover in Moving)
             {
-                mover.CommitPose();
+                if (mover != null && mover.isActiveAndEnabled)
+                {
+                    mover.CommitPose();
+                }
             }
+
+            foreach (MovingPlatform platform in Platforms)
+            {
+                platform.CommitPose();
+            }
+
+            MovingPlatform.EndTick();
         }
     }
 }

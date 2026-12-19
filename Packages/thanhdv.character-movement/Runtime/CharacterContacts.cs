@@ -1,0 +1,877 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace ThanhDV.CharacterMovement
+{
+    /// <summary>
+    /// Characters among themselves. Each one has gone its way through the world already, as if it were alone. Where two ways
+    /// meet, whoever walked into the other one gives back what is too much, so that the order in which they moved does not
+    /// matter.
+    /// </summary>
+    internal static class CharacterContacts
+    {
+        /// <summary>What is kept free between two characters.</summary>
+        private const float Gap = 1e-3f;
+        private const float Tolerance = 1e-4f;
+
+        /// <summary>Good enough to stop. Less than the gap, so they still do not touch.</summary>
+        private const float MaxLeft = 5e-4f;
+
+        /// <summary>After so many passes in which nobody gave back any of its walk, it no longer matters who does.</summary>
+        private const int MaxFairPasses = 12;
+        private const int MaxPassesPerRound = 100;
+        private const int MaxPasses = 300;
+        private const int MaxRounds = 8;
+        private const int MaxApproaches = 16;
+
+        /// <summary>How fast characters get apart that stand in each other from the start, for example after spawning.</summary>
+        private const float SeparationSpeed = 2f;
+
+        /// <summary>How fast a character slips off the middle of another one's head, where nothing else would move it.</summary>
+        private const float SlipSpeed = 1f;
+        private const float MaxBalance = 0.95f;
+
+        /// <summary>
+        /// Who gets on no faster than this and would turn back stays where it is. Otherwise a throng that is stuck trembles.
+        /// Who slips past somebody goes on in the same direction, however slowly.
+        /// </summary>
+        private const float RestSpeed = 0.15f;
+
+        /// <summary>
+        /// Who is pushed elsewhere than it wants to go gives way only when it gets on for about this long. In a throng that is stuck
+        /// one gets a push now and then, and the next tick takes it back.
+        /// </summary>
+        private const float RestTime = 0.2f;
+
+        /// <summary>Only those that go farther get sorted by who touches first. In a throng that would change from tick to tick.</summary>
+        private const float TouchStep = 0.1f;
+
+        private static readonly List<Pair> Pairs = new();
+        private static readonly Comparison<CharacterMover> ByPlace = ComparePlaces;
+        private static readonly Comparison<Pair> ByTouch = CompareTouches;
+
+        /// <summary>For each two characters whether they have met.</summary>
+        private static bool[] met = Array.Empty<bool>();
+
+        /// <summary>Whether those that have a wall right behind count as walls for others.</summary>
+        private static bool areOthersWalls;
+
+        private struct Pair
+        {
+            public CharacterMover A;
+            public CharacterMover B;
+            public float Distance;
+            public bool IsMet;
+
+            /// <summary>After how many steps of their way to each other they touch.</summary>
+            public int Touch;
+
+            /// <summary>How often the two had been moved when they were last found not to meet.</summary>
+            public int Checked;
+            public CharacterContact RuleOfA;
+            public CharacterContact RuleOfB;
+
+            /// <summary>From B to A. How much A moves along it, less what B does, must not get below the room.</summary>
+            public Vector3 Normal;
+            public float Room;
+
+            public bool IsOver => A.Contact.IsGone || B.Contact.IsGone;
+            public bool IsInTheWay => IsMet && !IsOver && RuleOfA != CharacterContact.Pass && RuleOfB != CharacterContact.Pass;
+        }
+
+        /// <summary>The part of a character in this.</summary>
+        internal sealed class Body
+        {
+            private const float MinOpposition = 0.1f;
+            private const float MaxSlant = 0.9f;
+
+            /// <summary>As fast as one that walks and is pushed straight from the side by one of the same speed.</summary>
+            private const float MaxSpeedUp = 1.42f;
+
+            public int Index;
+            public Vector3 Start;
+
+            /// <summary>The whole way in this tick.</summary>
+            public Vector3 Way;
+
+            /// <summary>The same as far as the world has agreed to it.</summary>
+            public Vector3 WayInWorld;
+
+            /// <summary>What it walks on its own account.</summary>
+            public Vector3 SelfMove;
+            public int Moves;
+            public bool IsStuck;
+            public bool IsAtRest;
+
+            /// <summary>How many are in its way where it is now.</summary>
+            public int Touching;
+
+            /// <summary>There are at least three that touch each other. Two alone do not tremble.</summary>
+            public bool IsInThrong;
+
+            /// <summary>Somebody pushes in there.</summary>
+            public bool IsShoved;
+
+            /// <summary>It was disabled or put somewhere else meanwhile, so it has no part in this any more.</summary>
+            public bool IsGone;
+
+            /// <summary>No platform has moved it, so there is still room where it started.</summary>
+            public bool CanStay;
+            public bool DoesWalk;
+
+            /// <summary>How far it goes in this tick, or the one that pushes it. Nobody gets pushed farther than that.</summary>
+            private float drive;
+            private Vector3 pushed;
+
+            /// <summary>What has moved it apart from its own walk, before it met anyone.</summary>
+            private Vector3 carried;
+            private Vector3 walk;
+            private Vector3 up;
+
+            /// <summary>Who stands still is heavy where there is no clear answer who has to give way.</summary>
+            public float Ease => DoesWalk ? 1f : 0.1f;
+
+            private readonly Vector3[] holds = new Vector3[4];
+            private readonly Plane[] walls = new Plane[4];
+            private int holdCount;
+            private int wallCount;
+
+            /// <summary>Which of the walls are only others that have one right behind.</summary>
+            private readonly bool[] areOthers = new bool[4];
+
+            public void Begin(Vector3 start, Vector3 end, Vector3 selfMove, Vector3 up, bool canStay)
+            {
+                CanStay = canStay;
+                Start = start;
+                Way = WayInWorld = end - start;
+                SelfMove = selfMove;
+                DoesWalk = Vector3.ProjectOnPlane(selfMove, up).magnitude > Tolerance;
+                IsStuck = IsGone = IsAtRest = false;
+                Moves = 0;
+                drive = Mathf.Max(Way.magnitude, selfMove.magnitude);
+                pushed = Vector3.zero;
+                carried = Way - selfMove;
+                walk = selfMove;
+                this.up = up;
+                holdCount = wallCount = 0;
+            }
+
+            /// <summary>Nobody can push it against this direction, because there is someone who does not give way.</summary>
+            public void Hold(Vector3 normal)
+            {
+                if (!IsHeld(-normal) && holdCount < holds.Length)
+                {
+                    holds[holdCount++] = normal;
+                }
+            }
+
+            /// <summary>It wants to walk, but the others have left it little of that.</summary>
+            public bool IsHeldUp => DoesWalk && SelfMove.magnitude < 0.5f * walk.magnitude;
+
+            /// <summary>It goes more or less where it wants to.</summary>
+            public bool GetsAhead => Vector3.Dot(Way, walk) > 0.5f * Way.magnitude * walk.magnitude;
+
+            /// <summary>Whether it wanted to go in this direction, whatever is left of that.</summary>
+            public bool WalksTo(Vector3 direction)
+            {
+                return Vector3.Dot(walk, direction) > Tolerance;
+            }
+
+            /// <summary>
+            /// How it can push the other one out of the way. All that push that one together do not move it farther in this
+            /// direction than this one goes. Neither does it get any farther ahead than that with what it walks itself: then it
+            /// only goes aside.
+            /// </summary>
+            public Vector3 GetPush(Body other, Vector3 direction, float wanted)
+            {
+                if (wanted <= 0f || other.IsHeld(direction))
+                {
+                    return Vector3.zero;
+                }
+
+                Vector3 walked = Vector3.ProjectOnPlane(other.SelfMove, other.up);
+                Vector3 ahead = walked.normalized;
+                Vector3 push = direction * Mathf.Clamp(drive - Vector3.Dot(other.pushed, direction), 0f, wanted);
+                float room = Mathf.Max(0f, drive - Vector3.Dot(walked + other.pushed, ahead));
+                return push - ahead * Mathf.Max(0f, Vector3.Dot(push, ahead) - room);
+            }
+
+            public void Push(Body other, Vector3 by)
+            {
+                if (by == Vector3.zero)
+                {
+                    return;
+                }
+
+                other.pushed += by;
+                other.drive = Mathf.Max(other.drive, drive);
+            }
+
+            /// <summary>It has been pushed and gives way no farther in this direction. Otherwise it would shoot out between two that press.</summary>
+            public bool IsFarEnough(Vector3 direction)
+            {
+                Vector3 gone = Way - carried;
+                return pushed != Vector3.zero && Vector3.Dot(gone, direction) > 0f && gone.magnitude > MaxSpeedUp * drive;
+            }
+
+            /// <summary>The world did not let it get farther against this direction than it is now.</summary>
+            public void AddWall(Vector3 normal, bool isOther = false)
+            {
+                Plane wall = new(normal, Way);
+
+                if (!isOther)
+                {
+                    // What the world has not let through does not count as pushed.
+                    pushed += normal * Mathf.Max(0f, -Vector3.Dot(pushed, normal));
+                }
+
+                for (int i = 0; i < wallCount; i++)
+                {
+                    if (areOthers[i] == isOther && Vector3.Dot(walls[i].normal, normal) > MaxSlant)
+                    {
+                        walls[i] = wall;
+                        return;
+                    }
+                }
+
+                if (isOther && wallCount == walls.Length)
+                {
+                    return;
+                }
+
+                int last = wallCount < walls.Length ? wallCount++ : walls.Length - 1;
+                walls[last] = wall;
+                areOthers[last] = isOther;
+            }
+
+            /// <summary>Keeps only those that the world has.</summary>
+            public void ForgetOthersAsWalls()
+            {
+                int kept = 0;
+
+                for (int i = 0; i < wallCount; i++)
+                {
+                    if (!areOthers[i])
+                    {
+                        walls[kept] = walls[i];
+                        areOthers[kept++] = false;
+                    }
+                }
+
+                wallCount = kept;
+            }
+
+            public bool IsHeld(Vector3 direction)
+            {
+                for (int i = 0; i < holdCount; i++)
+                {
+                    if (Vector3.Dot(direction, holds[i]) < -MinOpposition)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            public bool IsAtWall(Vector3 direction, float minOpposition = MinOpposition)
+            {
+                for (int i = 0; i < wallCount; i++)
+                {
+                    if (Vector3.Dot(direction, walls[i].normal) < -minOpposition && walls[i].GetDistanceToPoint(Way) < Tolerance)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            /// <summary>Who has a wall right behind is as good as a wall itself for the next one. So a wall can push a long row.</summary>
+            public bool IsLikeAWall(Vector3 direction)
+            {
+                return IsAtWall(direction, MaxSlant);
+            }
+
+            /// <summary>What is true for one is true for all that touch each other.</summary>
+            /// <returns>Whether that changed anything.</returns>
+            public bool JoinThrong(Body other)
+            {
+                bool isInThrong = Touching + other.Touching > 2;
+                bool isShoved = IsShoved || other.IsShoved;
+                bool isChanged = IsShoved != isShoved || other.IsShoved != isShoved || IsInThrong != isInThrong || other.IsInThrong != isInThrong;
+                IsShoved = other.IsShoved = isShoved;
+                IsInThrong = other.IsInThrong = isInThrong;
+                return isChanged;
+            }
+
+            public void Move(Vector3 by)
+            {
+                if (by == Vector3.zero)
+                {
+                    return;
+                }
+
+                Way += by;
+                Moves++;
+
+                for (int i = 0; i < wallCount; i++)
+                {
+                    Way += walls[i].normal * Mathf.Max(0f, -walls[i].GetDistanceToPoint(Way));
+                }
+            }
+        }
+
+        public static void Solve(List<CharacterMover> movers, float deltaTime)
+        {
+            Pairs.Clear();
+            areOthersWalls = true;
+            SetOrder(movers);
+
+            bool isSolved = TrySolve(movers, deltaTime, out bool isAnyMoved) || TrySolveLoosely(movers, deltaTime);
+
+            foreach (CharacterMover mover in movers)
+            {
+                mover.RememberProgress(deltaTime / RestTime);
+            }
+
+            if (!isSolved)
+            {
+                while (SendBack(movers, deltaTime))
+                {
+                }
+            }
+
+            if (isAnyMoved)
+            {
+                Rest(movers, deltaTime);
+            }
+
+            foreach (CharacterMover mover in movers)
+            {
+                mover.RememberStep();
+            }
+
+            if (!isAnyMoved)
+            {
+                return;
+            }
+
+            foreach (CharacterMover mover in movers)
+            {
+                if (!mover.Contact.IsGone && (mover.Contact.Moves > 0 || mover.Contact.IsStuck))
+                {
+                    mover.EndContact(deltaTime);
+                }
+            }
+        }
+
+        /// <summary>Between two walls those in a row may have to step aside instead of standing firm.</summary>
+        private static bool TrySolveLoosely(List<CharacterMover> movers, float deltaTime)
+        {
+            areOthersWalls = false;
+
+            foreach (CharacterMover mover in movers)
+            {
+                mover.Contact.ForgetOthersAsWalls();
+            }
+
+            return TrySolve(movers, deltaTime, out _);
+        }
+
+        private static bool TrySolve(List<CharacterMover> movers, float deltaTime, out bool isAnyMoved)
+        {
+            isAnyMoved = false;
+            int passes = 0;
+
+            // Again after each time, because the world may have stopped someone, and because there may be others where they went.
+            for (int round = 0; round < MaxRounds && passes < MaxPasses; round++)
+            {
+                FindPairs(movers);
+
+                if (!SolvePairs(deltaTime, ref passes))
+                {
+                    return true;
+                }
+
+                isAnyMoved = true;
+
+                foreach (CharacterMover mover in movers)
+                {
+                    if (mover.Contact.Moves > 0)
+                    {
+                        mover.FollowContact();
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>By their places, so that it does not matter who was created first.</summary>
+        private static void SetOrder(List<CharacterMover> movers)
+        {
+            movers.Sort(ByPlace);
+
+            for (int i = 0; i < movers.Count; i++)
+            {
+                movers[i].Contact.Index = i;
+            }
+
+            if (met.Length < movers.Count * movers.Count)
+            {
+                met = new bool[movers.Count * movers.Count];
+            }
+        }
+
+        private static int ComparePlaces(CharacterMover a, CharacterMover b)
+        {
+            int order = GetPlace(a).CompareTo(GetPlace(b));
+            order = order == 0 ? a.Contact.Start.x.CompareTo(b.Contact.Start.x) : order;
+            return order == 0 ? a.Contact.Start.y.CompareTo(b.Contact.Start.y) : order;
+        }
+
+        /// <summary>Along a direction in which those in a row or in a grid have different places.</summary>
+        private static float GetPlace(CharacterMover mover)
+        {
+            return Vector3.Dot(mover.Contact.Start, new Vector3(0.6124f, 0.3571f, 0.7053f));
+        }
+
+        private static int CompareTouches(Pair a, Pair b)
+        {
+            int order = a.Touch.CompareTo(b.Touch);
+            order = order == 0 ? a.A.Contact.Index.CompareTo(b.A.Contact.Index) : order;
+            return order == 0 ? a.B.Contact.Index.CompareTo(b.B.Contact.Index) : order;
+        }
+
+        /// <summary>Those that hardly get on and turn back stay where the tick began, unless somebody else has gone there.</summary>
+        private static void Rest(List<CharacterMover> movers, float deltaTime)
+        {
+            float limit = RestSpeed * deltaTime;
+
+            foreach (CharacterMover mover in movers)
+            {
+                mover.Contact.Touching = 0;
+                mover.Contact.IsInThrong = mover.Contact.IsShoved = false;
+            }
+
+            foreach (Pair pair in Pairs)
+            {
+                if (IsTouching(pair, limit))
+                {
+                    pair.A.Contact.Touching++;
+                    pair.B.Contact.Touching++;
+                    pair.A.Contact.IsShoved |= pair.RuleOfB == CharacterContact.Push && pair.B.Contact.WalksTo(pair.Normal);
+                    pair.B.Contact.IsShoved |= pair.RuleOfA == CharacterContact.Push && pair.A.Contact.WalksTo(-pair.Normal);
+                }
+            }
+
+            bool isChanged = true;
+
+            while (isChanged)
+            {
+                isChanged = false;
+
+                foreach (Pair pair in Pairs)
+                {
+                    if (IsTouching(pair, limit))
+                    {
+                        isChanged |= pair.A.Contact.JoinThrong(pair.B.Contact);
+                    }
+                }
+            }
+
+            foreach (CharacterMover mover in movers)
+            {
+                mover.Contact.IsAtRest = mover.Contact.IsInThrong && mover.CanRest(limit);
+            }
+
+            isChanged = true;
+
+            while (isChanged)
+            {
+                isChanged = false;
+
+                foreach (Pair pair in Pairs)
+                {
+                    Body a = pair.A.Contact;
+                    Body b = pair.B.Contact;
+
+                    if ((!a.IsAtRest && !b.IsAtRest) || pair.IsOver || (pair.IsMet && !pair.IsInTheWay))
+                    {
+                        continue;
+                    }
+
+                    float apart = GetOffset(pair, (a.IsAtRest ? Vector3.zero : a.Way) - (b.IsAtRest ? Vector3.zero : b.Way)).magnitude;
+
+                    if (apart < pair.Distance - MaxLeft && apart < GetOffset(pair, a.Way - b.Way).magnitude - Tolerance)
+                    {
+                        a.IsAtRest = b.IsAtRest = false;
+                        isChanged = true;
+                    }
+                }
+            }
+
+            foreach (CharacterMover mover in movers)
+            {
+                if (mover.Contact.IsAtRest)
+                {
+                    mover.GoBack();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Where no way was found for everyone, those that were not moved by anything but themselves and others stay where the
+        /// tick began. There was room for them. Who cannot stay either has been crushed.
+        /// </summary>
+        private static bool SendBack(List<CharacterMover> movers, float deltaTime)
+        {
+            bool isAnySent = false;
+            FindPairs(movers);
+
+            foreach (CharacterMover mover in movers)
+            {
+                mover.Contact.IsStuck = false;
+            }
+
+            for (int i = 0; i < Pairs.Count; i++)
+            {
+                Pair pair = Pairs[i];
+
+                if (!pair.IsMet && !pair.IsOver)
+                {
+                    TryMeet(ref pair, deltaTime);
+                    Pairs[i] = pair;
+                }
+
+                if (pair.IsInTheWay && GetMissing(pair) > 1.5f * Gap)
+                {
+                    bool isSent = pair.A.TryGoBack() | pair.B.TryGoBack();
+                    isAnySent |= isSent;
+                    pair.A.Contact.IsStuck |= !isSent;
+                    pair.B.Contact.IsStuck |= !isSent;
+                }
+            }
+
+            return isAnySent;
+        }
+
+        /// <summary>Keeps those that have met already.</summary>
+        private static void FindPairs(List<CharacterMover> movers)
+        {
+            int kept = 0;
+            Array.Clear(met, 0, movers.Count * movers.Count);
+
+            for (int i = 0; i < Pairs.Count; i++)
+            {
+                if (Pairs[i].IsMet)
+                {
+                    met[Pairs[i].A.Contact.Index * movers.Count + Pairs[i].B.Contact.Index] = true;
+                    Pairs[kept++] = Pairs[i];
+                }
+            }
+
+            Pairs.RemoveRange(kept, Pairs.Count - kept);
+            float farthest = 0f;
+
+            foreach (CharacterMover mover in movers)
+            {
+                farthest = Mathf.Max(farthest, mover.Contact.Way.magnitude);
+            }
+
+            for (int i = 0; i < movers.Count; i++)
+            {
+                for (int k = i + 1; k < movers.Count; k++)
+                {
+                    CharacterMover a = movers[i];
+                    CharacterMover b = movers[k];
+                    float distance = a.Motor.Radius + b.Motor.Radius + Gap;
+
+                    // Twice, because others may push them on.
+                    float reach = distance + 4f * farthest;
+                    Vector3 apart = a.Contact.Start - b.Contact.Start;
+                    float height = Vector3.Dot(apart, a.Motor.Up);
+
+                    if (apart.sqrMagnitude - height * height < reach * reach && Mathf.Abs(height) < 0.5f * (a.Motor.Height + b.Motor.Height) + reach
+                        && !met[i * movers.Count + k] && a.IsInSameWorld(b))
+                    {
+                        Pairs.Add(new Pair { A = a, B = b, Distance = distance, Checked = -1 });
+                    }
+                }
+            }
+        }
+
+        /// <summary>True when somebody has to go somewhere else.</summary>
+        private static bool SolvePairs(float deltaTime, ref int passes)
+        {
+            bool isAnyMoved = false;
+            int lastFair = 0;
+
+            // Who touches first is stopped first, and then may not get to the others at all.
+            for (int i = 0; i < Pairs.Count; i++)
+            {
+                Pair pair = Pairs[i];
+
+                if (!pair.IsMet)
+                {
+                    float way = (pair.A.Contact.Way - pair.B.Contact.Way).magnitude;
+                    pair.Touch = way < TouchStep ? 0 : (int)((TryTouch(pair, out float share, out _, out _) ? share * way : way) / TouchStep);
+                    Pairs[i] = pair;
+                }
+            }
+
+            Pairs.Sort(ByTouch);
+
+            for (int pass = 0; pass < MaxPassesPerRound; pass++, passes++)
+            {
+                bool isMoved = false;
+
+                for (int i = 0; i < Pairs.Count; i++)
+                {
+                    Pair pair = Pairs[i];
+
+                    if (!pair.IsMet && !pair.IsOver)
+                    {
+                        int moves = pair.A.Contact.Moves + pair.B.Contact.Moves;
+
+                        if (pair.Checked == moves)
+                        {
+                            continue;
+                        }
+
+                        pair.Checked = moves;
+                        TryMeet(ref pair, deltaTime);
+                        Pairs[i] = pair;
+
+                        if (!pair.IsMet)
+                        {
+                            continue;
+                        }
+                    }
+
+                    float missing = GetMissing(pair);
+
+                    if (pair.IsInTheWay && missing > Tolerance)
+                    {
+                        Vector3 wayOfA = pair.A.Contact.Way;
+                        Vector3 wayOfB = pair.B.Contact.Way;
+                        lastFair = GiveWay(pair, pass - lastFair < MaxFairPasses && pass < MaxPassesPerRound / 2) ? pass : lastFair;
+
+                        // A wall may have taken one of them farther than that.
+                        isMoved |= missing > MaxLeft || (pair.A.Contact.Way - wayOfA).magnitude > MaxLeft || (pair.B.Contact.Way - wayOfB).magnitude > MaxLeft;
+                    }
+                }
+
+                if (!isMoved)
+                {
+                    break;
+                }
+
+                isAnyMoved = true;
+            }
+
+            return isAnyMoved;
+        }
+
+        private static bool IsTouching(in Pair pair, float limit)
+        {
+            return pair.IsInTheWay && GetMissing(pair) > -limit;
+        }
+
+        private static float GetMissing(in Pair pair)
+        {
+            return pair.Room - Vector3.Dot(pair.A.Contact.Way - pair.B.Contact.Way, pair.Normal);
+        }
+
+        /// <summary>From where the two first touch, if they do, they may only go along each other.</summary>
+        private static void TryMeet(ref Pair pair, float deltaTime)
+        {
+            if (!TryTouch(pair, out float share, out pair.Normal, out float free))
+            {
+                return;
+            }
+
+            float approach = Vector3.Dot(pair.B.Contact.Way - pair.A.Contact.Way, pair.Normal);
+            pair.Room = share == 0f ? Mathf.Min(-free, SeparationSpeed * deltaTime) : -share * approach;
+
+            if (GetMissing(pair) <= Tolerance)
+            {
+                return;
+            }
+
+            pair.IsMet = true;
+            pair.RuleOfA = pair.A.GetContactRule(pair.B);
+            pair.RuleOfB = pair.B.GetContactRule(pair.A);
+
+            // The rules may have changed that.
+            if (!pair.A.CanMeet(pair.B) || !pair.B.CanMeet(pair.A))
+            {
+                pair.RuleOfA = CharacterContact.Pass;
+            }
+
+            if (pair.IsInTheWay)
+            {
+                SlipOffHead(pair, pair.A.Motor.Up, deltaTime);
+            }
+        }
+
+        /// <param name="free">How far they are from each other there. Less than zero when they start in each other.</param>
+        private static bool TryTouch(in Pair pair, out float share, out Vector3 normal, out float free)
+        {
+            Body a = pair.A.Contact;
+            Body b = pair.B.Contact;
+            Vector3 way = a.Way - b.Way;
+            share = free = 0f;
+            normal = Vector3.zero;
+
+            // The distance to something convex is a convex function of the share, so this never gets past the first touch.
+            for (int i = 0; i < MaxApproaches; i++)
+            {
+                Vector3 offset = GetOffset(pair, way * share);
+                float distance = offset.magnitude;
+                normal = distance > Tolerance ? offset / distance : GetSideways(pair.A.Motor.Up);
+                free = distance - pair.Distance;
+                float approach = -Vector3.Dot(way, normal);
+
+                if (free <= Tolerance)
+                {
+                    return true;
+                }
+
+                if (approach <= 0f)
+                {
+                    return false;
+                }
+
+                share += free / approach;
+
+                if (share >= 1f)
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>From the spine of B to that of A, after A has gone so much more than B.</summary>
+        private static Vector3 GetOffset(in Pair pair, Vector3 way)
+        {
+            Vector3 up = pair.A.Motor.Up;
+            float spine = 0.5f * (pair.A.Motor.Height + pair.B.Motor.Height) - pair.A.Motor.Radius - pair.B.Motor.Radius;
+            Vector3 offset = pair.A.Contact.Start - pair.B.Contact.Start + way;
+            return offset - up * Mathf.Clamp(Vector3.Dot(offset, up), -spine, spine);
+        }
+
+        private static void SlipOffHead(in Pair pair, Vector3 up, float deltaTime)
+        {
+            float balance = Vector3.Dot(pair.Normal, up);
+
+            if (Mathf.Abs(balance) < MaxBalance)
+            {
+                return;
+            }
+
+            Vector3 aside = Vector3.ProjectOnPlane(pair.Normal, up) * Mathf.Sign(balance);
+            aside = aside.magnitude > Tolerance ? aside.normalized : GetSideways(up);
+            Body upper = (balance > 0f ? pair.A : pair.B).Contact;
+            upper.Move(aside * (SlipSpeed * deltaTime));
+        }
+
+        private static Vector3 GetSideways(Vector3 up)
+        {
+            return Vector3.ProjectOnPlane(Mathf.Abs(up.x) < 0.9f ? Vector3.right : Vector3.forward, up).normalized;
+        }
+
+        /// <summary>
+        /// Who walks into the other one steps back first, each by its share. What then remains comes from platforms, walls and
+        /// others that push, and goes to the one that is moved towards the other. In a throng that may go round in circles, so after
+        /// a while it is only a matter of who moves easily.
+        /// </summary>
+        /// <returns>Whether one of them gave back some of its walk.</returns>
+        private static bool GiveWay(in Pair pair, bool isFair)
+        {
+            Body a = pair.A.Contact;
+            Body b = pair.B.Contact;
+            float missing = GetMissing(pair);
+            float walkOfA = Mathf.Max(0f, -Vector3.Dot(a.SelfMove, pair.Normal));
+            float walkOfB = Mathf.Max(0f, Vector3.Dot(b.SelfMove, pair.Normal));
+            float scale = walkOfA + walkOfB > missing ? missing / (walkOfA + walkOfB) : 1f;
+            walkOfA *= scale;
+            walkOfB *= scale;
+
+            float rest = missing - walkOfA - walkOfB;
+            float movedA = Mathf.Max(0f, -Vector3.Dot(a.Way, pair.Normal) - walkOfA);
+            float movedB = Mathf.Max(0f, Vector3.Dot(b.Way, pair.Normal) - walkOfB);
+            float restOfA = movedA + movedB > 0f ? rest * movedA / (movedA + movedB) : 0.5f * rest;
+
+            bool isHeldA = a.IsAtWall(pair.Normal) || a.IsFarEnough(pair.Normal);
+            bool isHeldB = b.IsAtWall(-pair.Normal) || b.IsFarEnough(-pair.Normal);
+            float shareOfA = walkOfA + restOfA;
+            float shareOfB = missing - shareOfA;
+
+            // In a throng where everyone pushes, who cannot get on stands its ground. Otherwise it would never come to rest.
+            bool doBothPush = pair.RuleOfA == pair.RuleOfB;
+            bool canPushB = pair.RuleOfA == CharacterContact.Push && !(doBothPush && b.IsHeldUp) && !isHeldB;
+            bool canPushA = pair.RuleOfB == CharacterContact.Push && !(doBothPush && a.IsHeldUp) && !isHeldA;
+            Vector3 pushOfA = canPushB ? a.GetPush(b, -pair.Normal, shareOfA) : Vector3.zero;
+            Vector3 pushOfB = canPushA ? b.GetPush(a, pair.Normal, shareOfB) : Vector3.zero;
+            float pushedB = -Vector3.Dot(pushOfA, pair.Normal);
+            float pushedA = Vector3.Dot(pushOfB, pair.Normal);
+            float backOfA = shareOfA - pushedB + pushedA;
+            Vector3 asideOfA = Vector3.zero;
+            Vector3 asideOfB = Vector3.zero;
+
+            if (!isFair)
+            {
+                backOfA = missing * a.Ease / (a.Ease + b.Ease);
+            }
+            else if (isHeldA == isHeldB)
+            {
+                a.Push(b, pushOfA);
+                b.Push(a, pushOfB);
+                asideOfA = pushOfB - pair.Normal * pushedA;
+                asideOfB = pushOfA + pair.Normal * pushedB;
+            }
+
+            if (isHeldA != isHeldB)
+            {
+                backOfA = isHeldA ? 0f : missing;
+            }
+
+            float backOfB = missing - backOfA;
+            a.Move(pair.Normal * backOfA + asideOfA);
+            b.Move(-pair.Normal * backOfB + asideOfB);
+
+            if (isHeldA && !isHeldB && areOthersWalls && a.IsLikeAWall(pair.Normal))
+            {
+                b.AddWall(-pair.Normal, true);
+            }
+
+            if (isHeldB && !isHeldA && areOthersWalls && b.IsLikeAWall(-pair.Normal))
+            {
+                a.AddWall(pair.Normal, true);
+            }
+
+            walkOfA = Mathf.Min(walkOfA, backOfA);
+            walkOfB = Mathf.Min(walkOfB, backOfB);
+            a.SelfMove += pair.Normal * walkOfA;
+            b.SelfMove -= pair.Normal * walkOfB;
+
+            // Who pushes is not in the way of the other one: it steps back as soon as that one cannot go on.
+            if (backOfB <= 0f && pushedA <= 0f)
+            {
+                a.Hold(pair.Normal);
+            }
+
+            if (backOfA <= 0f && pushedB <= 0f)
+            {
+                b.Hold(-pair.Normal);
+            }
+
+            return walkOfA + walkOfB > Tolerance;
+        }
+    }
+}

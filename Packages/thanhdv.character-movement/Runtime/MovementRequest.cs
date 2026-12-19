@@ -16,7 +16,10 @@ namespace ThanhDV.CharacterMovement
         /// </summary>
         public Vector3[] CarryDisplacements;
 
-        /// <summary>What the carry comes from, if known. The other colliders of its rigidbody move along with the character.</summary>
+        /// <summary>
+        /// What the carry comes from, if known. The other colliders of its rigidbody move along with the character, and so do
+        /// those of platforms that move as one with it.
+        /// </summary>
         internal Collider Carrier;
 
         /// <summary>How far it turns around up in this tick, in degrees, at an even speed.</summary>
