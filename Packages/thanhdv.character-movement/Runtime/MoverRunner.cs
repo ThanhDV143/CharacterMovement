@@ -61,12 +61,6 @@ namespace ThanhDV.CharacterMovement
         {
             tick++;
             MovingPlatform.BeginTick();
-
-            foreach (MovingPlatform platform in Platforms)
-            {
-                platform.Tick(tick);
-            }
-
             Moving.Clear();
             Moving.AddRange(Movers);
             Bodies.Clear();
@@ -76,16 +70,27 @@ namespace ThanhDV.CharacterMovement
                 Bodies.Add(mover.Body);
             }
 
+            // While everything still stands where it has been seen last.
+            CharacterTurns.Solve(Moving);
+
+            foreach (MovingPlatform platform in Platforms)
+            {
+                platform.Tick(tick);
+            }
+
             foreach (CharacterMover mover in Moving)
             {
-                mover.Tick();
+                if (mover.IsThere)
+                {
+                    mover.Tick();
+                }
             }
 
             CharacterContacts.Solve(Moving, Time.fixedDeltaTime);
 
             foreach (CharacterMover mover in Moving)
             {
-                if (mover != null && mover.isActiveAndEnabled)
+                if (mover.IsThere)
                 {
                     mover.CommitPose();
                 }

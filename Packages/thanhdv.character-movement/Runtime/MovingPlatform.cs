@@ -260,11 +260,10 @@ namespace ThanhDV.CharacterMovement
         }
 
         /// <summary>The way of a point on the platform during this tick, in pieces, or null when it stands still.</summary>
-        /// <param name="turn">How far the platform turns around up meanwhile, in degrees.</param>
-        internal Vector3[] GetCarry(Vector3 point, Vector3 up, out Vector3 whole, out float turn)
+        /// <param name="turn">How far the platform turns meanwhile: the axis, as long as the angle in degrees.</param>
+        internal Vector3[] GetCarry(Vector3 point, out Vector3 whole, out Vector3 turn)
         {
-            whole = Vector3.zero;
-            turn = 0f;
+            whole = turn = Vector3.zero;
 
             if (!Moves || leavesRiders)
             {
@@ -272,7 +271,9 @@ namespace ThanhDV.CharacterMovement
             }
 
             Vector3 arm = point - start.position;
-            turn = 2f * Mathf.Atan2(Vector3.Dot(new Vector3(turned.x, turned.y, turned.z), up), turned.w) * Mathf.Rad2Deg;
+            Vector3 axis = new(turned.x, turned.y, turned.z);
+            float length = axis.magnitude;
+            turn = length > 0f ? axis * (angle * Mathf.Rad2Deg / length) : Vector3.zero;
             Vector3[] path = Paths[GetPathIndex(point)];
 
             for (int i = 0; i < path.Length; i++)
@@ -284,6 +285,12 @@ namespace ThanhDV.CharacterMovement
             }
 
             return path;
+        }
+
+        /// <summary>How far it turns around <paramref name="up"/> during this tick, in degrees.</summary>
+        internal float GetTurnAround(Vector3 up)
+        {
+            return 2f * Mathf.Atan2(Vector3.Dot(new Vector3(turned.x, turned.y, turned.z), up), turned.w) * Mathf.Rad2Deg;
         }
 
         /// <summary>How far from its position there may be something solid, also on what is mounted on it. Before any of that moves.</summary>

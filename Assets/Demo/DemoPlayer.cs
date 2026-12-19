@@ -17,6 +17,9 @@ public sealed class DemoPlayer : MonoBehaviour
     private Vector3 spawn;
     private float yaw;
     private float pitch = 20f;
+
+    /// <summary>Follows the character when it turns to another up, by the shortest way.</summary>
+    private Quaternion frame = Quaternion.identity;
     private VelocityPhase dash;
     private float dashEnd;
 
@@ -32,7 +35,7 @@ public sealed class DemoPlayer : MonoBehaviour
         pitch = Mathf.Clamp(pitch - Input.GetAxis("Mouse Y") * lookSpeed, -10f, 80f);
 
         Vector3 input = new(Input.GetAxisRaw("Horizontal"), 0f, Input.GetAxisRaw("Vertical"));
-        Vector3 move = Quaternion.Euler(0f, yaw, 0f) * Vector3.ClampMagnitude(input, 1f);
+        Vector3 move = frame * Quaternion.Euler(0f, yaw, 0f) * Vector3.ClampMagnitude(input, 1f);
         mover.MoveInput = move;
         mover.MoveSpeed = Input.GetKey(KeyCode.LeftShift) ? sprintSpeed : walkSpeed;
 
@@ -54,20 +57,22 @@ public sealed class DemoPlayer : MonoBehaviour
 
         if (Input.GetKeyDown(KeyCode.R))
         {
-            mover.Teleport(spawn);
+            mover.Teleport(spawn, Vector3.up);
+            frame = Quaternion.identity;
         }
     }
 
     private void LateUpdate()
     {
-        Quaternion look = Quaternion.Euler(pitch, yaw, 0f);
-        Vector3 target = transform.position + Vector3.up * 1.5f;
+        frame = (Quaternion.FromToRotation(frame * Vector3.up, transform.up) * frame).normalized;
+        Quaternion look = frame * Quaternion.Euler(pitch, yaw, 0f);
+        Vector3 target = transform.position + transform.up * 1.5f;
         cameraTransform.SetPositionAndRotation(target - look * Vector3.forward * cameraDistance, look);
     }
 
     private void OnGUI()
     {
-        GUILayout.Label($"speed {mover.Velocity.magnitude:F1} m/s   grounded {mover.IsGrounded}   phase {mover.ActivePhase != null}   crushed {mover.LastResult.Crushed}");
+        GUILayout.Label($"speed {mover.Velocity.magnitude:F1} m/s   grounded {mover.IsGrounded}   phase {mover.ActivePhase != null}   crushed {mover.LastResult.Crushed}   turn {mover.LastTurn}");
         GUILayout.Label("WASD move, Shift sprint, Space jump, E dash, R respawn");
     }
 }

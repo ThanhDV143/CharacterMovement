@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ThanhDV.CharacterMovement
@@ -6,6 +7,8 @@ namespace ThanhDV.CharacterMovement
     /// <summary>
     /// Runs the simulation on a GameObject, once per fixed tick. The rigidbody interpolates between ticks, so put
     /// visuals and facing on a child object: writing to this transform breaks the interpolation.
+    /// <para>Below a parent that is scaled more along one axis than along another, the collider changes its shape when the object
+    /// turns to another <see cref="Up"/>. That is not supported.</para>
     /// <para>Usable from Awake on, so not on an inactive prefab instance. Takes over the rigidbody and does not restore it.</para>
     /// </summary>
     [RequireComponent(typeof(Rigidbody), typeof(CapsuleCollider))]
@@ -24,7 +27,10 @@ namespace ThanhDV.CharacterMovement
 
         private Rigidbody body;
         private CapsuleCollider capsule;
+        private Vector3 centerInBody;
         private Vector3 centerOffset;
+        private Quaternion rotation;
+        private bool hasTurned;
         private KinematicMotor motor;
         private MovementSimulation simulation;
         private float jumpTimeLeft;
@@ -47,6 +53,26 @@ namespace ThanhDV.CharacterMovement
         /// </summary>
         [field: SerializeField, Min(0f)] public float JumpTolerance { get; set; } = 0.1f;
 
+        /// <inheritdoc cref="MovementSimulation.Gravity"/>
+        public Vector3 Gravity
+        {
+            get => simulation.Gravity;
+            set => simulation.Gravity = value;
+        }
+
+        /// <summary>
+        /// Where the head shall point, in world space. Kept until changed. The object turns there at the start of the next tick, at
+        /// once, or stays as it is and tries again in every tick while there is no room, see <see cref="LastTurn"/>. Turn it little
+        /// by little for a smooth look. What is no direction is ignored.
+        /// </summary>
+        public Vector3 DesiredUp { get; set; }
+
+        /// <inheritdoc cref="MovementSimulation.Up"/>
+        public Vector3 Up => simulation.Up;
+
+        /// <summary>What became of <see cref="DesiredUp"/> in the last tick.</summary>
+        public TurnResult LastTurn { get; private set; }
+
         public Vector3 Velocity => simulation.SelfVelocity;
         public bool IsGrounded => simulation.IsGrounded;
         public VelocityPhase ActivePhase => simulation.ActivePhase;
@@ -63,9 +89,10 @@ namespace ThanhDV.CharacterMovement
         public float PlatformTurnSpeed { get; private set; }
 
         /// <summary>
-        /// What this character does to another one in its way. Asked once per tick for everyone it meets, and the other one is
-        /// asked as well: they pass each other as soon as one of them says so, and one that blocks can still be pushed. Without an
-        /// answer it blocks. It passes whoever is not in its collision mask, where
+        /// What this character does to another one in its way. Asked once per tick for everyone it meets, and before that once for
+        /// everyone close by when one of them is to turn to another <see cref="Up"/>. The other one is asked as well: they pass each
+        /// other as soon as one of them says so, and one that blocks can still be pushed. Without an answer it blocks. It passes
+        /// whoever is not in its collision mask, where
         /// <see cref="Physics.IgnoreCollision(Collider, Collider)"/> is set for the two capsules, and where one of these is disabled
         /// or a trigger.
         /// <para>Only to answer, not to deal damage or the like: in the end others may keep the two from touching. One that is
@@ -93,14 +120,15 @@ namespace ThanhDV.CharacterMovement
             Vector3 scale = transform.lossyScale;
             float radius = capsule.radius * Mathf.Max(Mathf.Abs(scale.x), Mathf.Abs(scale.z));
             float height = Mathf.Max(capsule.height * Mathf.Abs(scale.y), 2f * radius);
-            centerOffset = transform.TransformVector(capsule.center);
+            centerInBody = Quaternion.Inverse(transform.rotation) * transform.TransformVector(capsule.center);
 
-            motor = new KinematicMotor(gameObject.scene.GetPhysicsScene(), radius, height, transform.position + centerOffset, motorSettings)
+            motor = new KinematicMotor(gameObject.scene.GetPhysicsScene(), radius, height, transform.position, motorSettings)
             {
                 OwnCollider = capsule,
                 LeavesMoversAside = true,
             };
             simulation = new MovementSimulation(motor, gravity, locomotionSettings);
+            DesiredUp = motor.Up;
         }
 
         /// <summary>While disabled, the object may have been moved and pushes keep arriving. Start clean.</summary>
@@ -114,6 +142,38 @@ namespace ThanhDV.CharacterMovement
         {
             MoverRunner.Remove(this);
             Contact.IsGone = true;
+        }
+
+        /// <summary>False as well once it has been destroyed.</summary>
+        internal bool IsThere => this != null && isActiveAndEnabled;
+        internal bool WantsToTurn => motor.IsOtherUp(DesiredUp);
+
+        /// <summary>Whom it goes through while it turns in this tick.</summary>
+        internal List<CharacterMover> PassesInTurn { get; } = new();
+
+        internal bool BeginTurn()
+        {
+            LastTurn = TurnResult.Unchanged;
+            PassesInTurn.Clear();
+            return WantsToTurn;
+        }
+
+        internal void Turn()
+        {
+            LastTurn = simulation.Turn(DesiredUp);
+
+            if (LastTurn == TurnResult.Turned)
+            {
+                Align(rotation);
+                hasTurned = true;
+            }
+        }
+
+        /// <summary>The body follows the capsule, by the shortest way.</summary>
+        private void Align(Quaternion from)
+        {
+            rotation = (Spines.GetTurn(from * Vector3.up, motor.Up) * from).normalized;
+            centerOffset = rotation * centerInBody;
         }
 
         /// <summary>Moves as if there were no other characters.</summary>
@@ -131,15 +191,15 @@ namespace ThanhDV.CharacterMovement
             MovingPlatform platform = MovingPlatform.Find(simulation.Support);
             Vector3[] carry = null;
             Vector3 carried = Vector3.zero;
-            float turn = 0f;
+            Vector3 turn = Vector3.zero;
 
             if (platform != null)
             {
-                carry = platform.GetCarry(motor.LowerCenter, motor.Up, out carried, out turn);
+                carry = platform.GetCarry(motor.LowerCenter, out carried, out turn);
             }
 
             PlatformVelocity = carried / Time.fixedDeltaTime;
-            PlatformTurnSpeed = turn / Time.fixedDeltaTime;
+            PlatformTurnSpeed = carry == null ? 0f : platform.GetTurnAround(motor.Up) / Time.fixedDeltaTime;
             Vector3 start = simulation.Position;
             LastResult = simulation.Simulate(Time.fixedDeltaTime, input, carry, turn);
             jumpTimeLeft = LastResult.Jumped ? 0f : jumpTimeLeft - Time.fixedDeltaTime;
@@ -156,19 +216,23 @@ namespace ThanhDV.CharacterMovement
 
         private bool IsSolid => capsule.enabled && !capsule.isTrigger;
 
+        internal bool CanTouch(CharacterMover other)
+        {
+            return IsSolid && other.IsSolid && motor.Sees(other.gameObject.layer) && !Physics.GetIgnoreCollision(capsule, other.capsule);
+        }
+
         internal bool CanMeet(CharacterMover other)
         {
-            return !Contact.IsGone && !other.Contact.IsGone && IsSolid && other.IsSolid && motor.Sees(other.gameObject.layer)
-                && !Physics.GetIgnoreCollision(capsule, other.capsule);
+            return !Contact.IsGone && !other.Contact.IsGone && CanTouch(other);
         }
 
         internal CharacterContact GetContactRule(CharacterMover other)
         {
-            if (!CanMeet(other))
-            {
-                return CharacterContact.Pass;
-            }
+            return CanMeet(other) ? AskRule(other) : CharacterContact.Pass;
+        }
 
+        internal CharacterContact AskRule(CharacterMover other)
+        {
             return ContactRule == null ? CharacterContact.Block : ContactRule(other);
         }
 
@@ -183,7 +247,13 @@ namespace ThanhDV.CharacterMovement
             }
 
             contactSupport = motor.Shift(left, simulation.SelfVelocity, out contactNormal);
-            Vector3 missing = Vector3.ProjectOnPlane(Contact.Start + Contact.Way - motor.Position, motor.Up);
+            Vector3 missing = Contact.Start + Contact.Way - motor.Position;
+
+            // Up and down it follows the ground. Only what somebody has pushed that way can be missing.
+            float pushed = Vector3.Dot(left, motor.Up);
+            missing = Vector3.ProjectOnPlane(missing, motor.Up)
+                + motor.Up * Mathf.Clamp(Vector3.Dot(missing, motor.Up), Mathf.Min(0f, pushed), Mathf.Max(0f, pushed));
+
             Contact.Way = Contact.WayInWorld = motor.Position - Contact.Start;
 
             if (missing.magnitude > MaxMissedShift)
@@ -250,13 +320,27 @@ namespace ThanhDV.CharacterMovement
             MovementResult result = LastResult;
             result.ActualDisplacement = Contact.WayInWorld;
             result.Crushed |= Contact.IsStuck;
-            simulation.EndContact(Contact.SelfMove / deltaTime, contactSupport, contactNormal, ref result);
+            Vector3 velocity = Contact.SelfMove / deltaTime;
+
+            if (simulation.IsGrounded && contactSupport != null)
+            {
+                // With their heads apart, as on a planet, two that meet on the ground would lift each other off it.
+                velocity -= motor.Up * Mathf.Max(0f, Vector3.Dot(velocity, motor.Up));
+            }
+
+            simulation.EndContact(velocity, contactSupport, contactNormal, ref result);
             LastResult = result;
         }
 
         internal void CommitPose()
         {
             body.MovePosition(simulation.Position - centerOffset);
+
+            if (hasTurned)
+            {
+                body.MoveRotation(rotation);
+                hasTurned = false;
+            }
         }
 
         /// <summary>Jumps in the next tick if grounded then. See <see cref="JumpTolerance"/>.</summary>
@@ -284,9 +368,14 @@ namespace ThanhDV.CharacterMovement
         }
 
         /// <summary>Moves the object's pivot without collision or interpolation and drops all motion.</summary>
-        public void Teleport(Vector3 position)
+        /// <param name="up">Also turns it, without looking for room. None, or one of no length, keeps the old one.</param>
+        public void Teleport(Vector3 position, Vector3 up = default)
         {
-            simulation.Teleport(position + centerOffset);
+            simulation.Teleport(position, up);
+            DesiredUp = KinematicMotor.IsDirection(up) ? motor.Up : DesiredUp;
+            Align(transform.rotation);
+            hasTurned = false;
+            motor.Position = position + centerOffset;
             Contact.IsGone = true;
             lastStep = progress = Vector3.zero;
             jumpTimeLeft = 0f;
@@ -297,8 +386,9 @@ namespace ThanhDV.CharacterMovement
 
             // Otherwise the body is still drawn sliding over from the old place until the next tick.
             body.interpolation = RigidbodyInterpolation.None;
-            transform.position = position;
+            transform.SetPositionAndRotation(position, rotation);
             body.position = position;
+            body.rotation = rotation;
             body.interpolation = RigidbodyInterpolation.Interpolate;
         }
     }

@@ -64,6 +64,11 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>Slope, as a sine, from which on a trough leads down. Less may be rounding error.</summary>
         private const float MinDescent = 1e-3f;
+        /// <summary>How far a head may get in one piece of a lean, so that it stays inside the skin.</summary>
+        private const float LeanStep = 0.01f;
+        private const float MinLean = 1e-4f;
+        private const int MaxLeanSteps = 64;
+        private const int FinerLeanSteps = 4;
         private const int MaxSlideIterations = 6;
         private const int MaxStepAttempts = 3;
 
@@ -78,8 +83,11 @@ namespace ThanhDV.CharacterMovement
         private readonly float stepHeight;
         private readonly float minWalkableDot;
         private readonly int collisionMask;
-        private readonly Quaternion rotation;
-        private readonly Vector3 capOffset;
+        private Quaternion rotation;
+        private Vector3 capOffset;
+
+        /// <summary>The real <see cref="Up"/> while the character leans, see <see cref="LeanOver"/>.</summary>
+        private Vector3 upright;
         private readonly Vector3[] planes = new Vector3[MaxSlideIterations + 1];
         private readonly Vector3[] snapPlanes = new Vector3[MaxSlideIterations];
         private readonly Bank[] banks = new Bank[8];
@@ -103,6 +111,9 @@ namespace ThanhDV.CharacterMovement
         private bool intentBlocked;
         private bool stopsOnContact;
         private bool grounded;
+
+        /// <summary>The platform has gone down with it already, and the carry is yet to follow.</summary>
+        private bool hasGroundLeft;
         private Vector3 groundNormal;
 
         // From the foot to what it stands on. The round bottom hangs a little below an edge, the skin keeps it a little above a floor.
@@ -146,7 +157,7 @@ namespace ThanhDV.CharacterMovement
 
         public float Radius { get; }
         public float Height { get; }
-        public Vector3 Up { get; }
+        public Vector3 Up { get; private set; }
 
         /// <summary>Capsule center. Setting it teleports: nothing in between is checked.</summary>
         public Vector3 Position { get; set; }
@@ -273,12 +284,27 @@ namespace ThanhDV.CharacterMovement
             Radius = radius;
             Height = height;
             Position = position;
-            Up = settings.Up.normalized;
+            SetUp(settings.Up.normalized);
             stepHeight = settings.StepHeight;
             minWalkableDot = Mathf.Cos(settings.MaxSlopeAngle * Mathf.Deg2Rad);
             collisionMask = settings.CollisionMask;
-            rotation = Quaternion.FromToRotation(Vector3.up, Up);
-            capOffset = Up * (height * 0.5f - radius);
+        }
+
+        internal void Teleport(Vector3 position, Vector3 up)
+        {
+            Position = position;
+
+            if (IsOtherUp(up))
+            {
+                SetUp(up.normalized);
+            }
+        }
+
+        private void SetUp(Vector3 up)
+        {
+            Up = up;
+            rotation = Spines.GetTurn(Vector3.up, up);
+            capOffset = up * (Height * 0.5f - Radius);
         }
 
         public MovementResult Move(in MovementRequest request, float deltaTime)
@@ -351,7 +377,11 @@ namespace ThanhDV.CharacterMovement
             else if (TryRideAlong(carry, request.CarrierTurn, deltaTime))
             {
                 carryRest += Sum(carry) - (Position - start);
+
+                // As far as the head leans over by the end of the tick, it may be inside of what the walk gets past before that.
+                carrierFilter = GetLean(request.CarrierTurn) > 0f ? CarrierFilter.Mounted : CarrierFilter.None;
                 Depenetrate(Vector3.ProjectOnPlane(request.SelfVelocity * deltaTime, Up));
+                carrierFilter = CarrierFilter.None;
                 MoveSubstep(resolvedVelocity, Vector3.zero, deltaTime);
             }
             else if (frameFilter == FrameFilter.None && FindComingBy(request, deltaTime, true))
@@ -403,22 +433,26 @@ namespace ThanhDV.CharacterMovement
         {
             Vector3[] carry = request.CarryDisplacements;
             Vector3 carriedTo = start;
-            Vector3 place = GetPlaceAtEnd(start, start + whole, request.CarrierTurn);
+            Vector3 toComeBefore = request.CarrierTurn;
+            Vector3 place = GetPlaceAtEnd(start, start + whole, toComeBefore);
             Vector3 front = place;
             bool isClear = true;
 
             for (int i = 0; i < carry.Length; i++)
             {
-                float toCome = request.CarrierTurn * (carry.Length - i - 1) / carry.Length;
-                Vector3 met = MoveSubstep(resolvedVelocity, carry[i], deltaTime / carry.Length, hasMounted ? place + GetRaiseInStep() : null, toCome);
+                Vector3 toCome = request.CarrierTurn * (carry.Length - i - 1) / carry.Length;
+                Vector3? placeAtEnd = hasMounted ? place + GetRaiseInStep(toComeBefore) : null;
+                Vector3 met = MoveSubstep(resolvedVelocity, carry[i], deltaTime / carry.Length, placeAtEnd, toComeBefore, toCome);
                 carriedTo += carry[i];
 
                 if (hasMounted)
                 {
-                    isClear &= TryKeepClearOfMounted(place, front, carriedTo, start + whole, toCome, met, request.SelfVelocity);
+                    isClear &= TryKeepClearOfMounted(place, front, carriedTo, start + whole, toComeBefore, toCome, met, request.SelfVelocity);
                     place = GetPlaceAtEnd(carriedTo, start + whole, toCome);
                     front = place - intoStep;
                 }
+
+                toComeBefore = toCome;
             }
 
             carrierFilter = CarrierFilter.None;
@@ -429,13 +463,13 @@ namespace ThanhDV.CharacterMovement
         /// Where nothing is in the way of the carry, the character stays where it is on its platform. Then it is enough to move
         /// it along and to let it walk there, where the platform already is. Moves nothing when it returns false.
         /// </summary>
-        private bool TryRideAlong(Vector3[] carry, float turn, float deltaTime)
+        private bool TryRideAlong(Vector3[] carry, Vector3 turn, float deltaTime)
         {
             Vector3 start = Position;
 
             if (!isCarryKnown)
             {
-                knownCarryClear = IsWayClear(start, carry, Vector3.zero);
+                knownCarryClear = IsWayClear(start, carry, Vector3.zero, Vector3.zero, 1f);
                 isCarryKnown = true;
             }
 
@@ -455,14 +489,37 @@ namespace ThanhDV.CharacterMovement
                     selfMove = FollowGround(selfMove);
                 }
 
-                // Either way: both at once, as it really goes, and one after the other, as it is worked out from here on.
-                if (turn == 0f)
+                Vector3 walk = selfMove;
+                Vector3 leaning = selfMove;
+                float share = 1f;
+                float leaningShare = 1f;
+                bool isOpen = false;
+
+                // What walls on the platform leave of the walk when it has arrived, and as it leans until then.
+                if (turn == Vector3.zero)
                 {
-                    selfMove = StopAtMounted(selfMove, Position, 0f, true, out _, out _);
+                    selfMove = leaning = StopAtMounted(walk, Position, turn, turn, true, out share, out _);
+                }
+                else if (Vector3.Dot(turn, Up) == 0f)
+                {
+                    // Along a wall, the walk may lead up the ground more steeply, and is longer then.
+                    isOpen = IsOpen(carry, selfMove.magnitude / Vector3.Dot(groundNormal, Up));
+                    leaning = StopAtMounted(walk, Position, turn, Vector3.zero, true, out leaningShare, out _);
+
+                    if (!isOpen)
+                    {
+                        selfMove = StopAtMounted(walk, Position, Vector3.zero, Vector3.zero, true, out share, out _);
+                    }
                 }
 
-                if (selfMove.magnitude <= MinMove
-                    || (IsClear(Position, selfMove) && IsWayClear(start, carry, selfMove) && IsClearOfMounted(selfMove, turn, carry.Length)))
+                Vector3 corner = walk * share;
+
+                // Either way: both at once, as it really goes, and one after the other, as it is worked out from here on.
+                // A wall that gets upright meanwhile turns the character aside somewhere between its two ways.
+                if ((isOpen || selfMove.magnitude <= MinMove
+                        || (IsClear(Position, corner, GrazingReach) && IsClear(Position + corner, selfMove - corner, GrazingReach) && IsWayClear(start, carry, selfMove, walk, share)))
+                    && (isOpen || leaning == selfMove || IsWayClear(start, carry, leaning, walk, leaningShare))
+                    && (leaning.magnitude <= MinMove || IsClearOfMounted(leaning, turn, carry.Length)))
                 {
                     return true;
                 }
@@ -472,18 +529,42 @@ namespace ThanhDV.CharacterMovement
             return false;
         }
 
-        private bool IsWayClear(Vector3 place, Vector3[] carry, Vector3 selfMove)
+        /// <summary>Whether there is nothing but the platform as far as the carry and the walk may have led here.</summary>
+        private bool IsOpen(Vector3[] carry, float distance)
         {
+            foreach (Vector3 step in carry)
+            {
+                distance += step.magnitude;
+            }
+
+            carrierFilter = CarrierFilter.Whole;
+            bool isOpen = IsFree(Position, distance + Skin);
+            carrierFilter = CarrierFilter.None;
+            return isOpen;
+        }
+
+        /// <summary>
+        /// Whether the carry and the walk lead past the world together. For a <paramref name="share"/> of the time the character
+        /// heads for where <paramref name="walk"/> would lead, and from there on for where it ends up with <paramref name="selfMove"/>.
+        /// </summary>
+        private bool IsWayClear(Vector3 place, Vector3[] carry, Vector3 selfMove, Vector3 walk, float share)
+        {
+            Vector3 corner = walk * share;
+            Vector3 along = share < 1f ? (selfMove - corner) / (1f - share) : Vector3.zero;
+
             for (int i = 0; i < carry.Length; i++)
             {
-                Vector3 step = carry[i] + selfMove / carry.Length;
+                // Up to the corner, and what is left of this part of the carry behind it.
+                float before = Mathf.Clamp01(share * carry.Length - i);
+                Vector3 first = (carry[i] + walk / carry.Length) * before;
+                Vector3 second = (carry[i] + along / carry.Length) * (1f - before);
 
-                if (!IsClear(place, step))
+                if (!IsClear(place, first) || !IsClear(place + first, second))
                 {
                     return false;
                 }
 
-                place += step;
+                place += first + second;
             }
 
             return true;
@@ -494,7 +575,9 @@ namespace ThanhDV.CharacterMovement
         /// turn already, where the character has come from <paramref name="place"/>. The walk reaches the wall after that
         /// <paramref name="share"/> of it, and leads on along it from there. A step leaves the walk as it is, see <see cref="intoStep"/>.
         /// </summary>
-        private Vector3 StopAtMounted(Vector3 selfMove, Vector3 place, float turnToCome, bool onGround, out float share, out Vector3 normal)
+        /// <param name="toComeBefore">How far the platform still has to turn when the walk begins.</param>
+        /// <param name="turnToCome">The same when it ends.</param>
+        private Vector3 StopAtMounted(Vector3 selfMove, Vector3 place, Vector3 toComeBefore, Vector3 turnToCome, bool onGround, out float share, out Vector3 normal)
         {
             float distance = selfMove.magnitude;
             normal = Vector3.zero;
@@ -508,11 +591,11 @@ namespace ThanhDV.CharacterMovement
             CarrierFilter filter = carrierFilter;
             carrierFilter = CarrierFilter.AllButMounted;
 
-            if (!IsFree(place, distance + Skin))
+            if (!IsFree(place, distance + GetLean(toComeBefore) + Skin))
             {
-                Quaternion turn = Quaternion.AngleAxis(turnToCome, Up);
+                Quaternion turn = ToRotation(turnToCome);
 
-                bool isMet = FindMountedWall(place, turn * selfMove / distance, distance, onGround ? GrazingReach : Skin, onGround, out Contact step, out Contact met);
+                bool isMet = FindMountedWall(place, turn * selfMove / distance, distance, onGround ? GrazingReach : Skin, onGround, toComeBefore, turnToCome, out Contact step, out Contact met);
                 bool isHeld = stepsHold && step.Collider != null;
 
                 if (isMet || isHeld)
@@ -535,55 +618,147 @@ namespace ThanhDV.CharacterMovement
         /// What is mounted on the platform and stops a walk there, also behind or beside a step that the walk leads up.
         /// <paramref name="step"/> is the first of those.
         /// </summary>
-        private bool FindMountedWall(Vector3 place, Vector3 direction, float distance, float reach, bool onGround, out Contact step, out Contact wall)
+        private bool FindMountedWall(Vector3 place, Vector3 direction, float distance, float reach, bool onGround, Vector3 toComeBefore, Vector3 turnToCome, out Contact step, out Contact wall)
         {
             step = wall = default;
 
-            for (int i = 0; i <= MaxStepAttempts && FindContact(place, direction, distance, out wall, reach); i++)
+            for (int i = 0; i <= MaxStepAttempts && FindContactWhileLeaning(place, direction, distance, toComeBefore, turnToCome, reach, out wall); i++)
             {
-                if (!onGround || !IsStep(place + direction * wall.Distance, wall))
+                Vector3 at = place + direction * wall.Distance + LeanOver(Vector3.Lerp(toComeBefore, turnToCome, wall.Distance / distance));
+                bool isStep = onGround && IsStep(at, wall);
+                Vector3 raise = isStep ? Up * GetRaiseOver(at, wall, direction * (distance - wall.Distance)) : Vector3.zero;
+                StandUpright();
+
+                if (!isStep)
                 {
                     return true;
                 }
 
                 step = i == 0 ? wall : step;
-                place += Up * GetRaiseOver(place + direction * wall.Distance, wall, direction * (distance - wall.Distance));
+                place += raise;
             }
 
             return false;
         }
 
+        /// <summary>
+        /// First thing in the way next to the platform. Seen from there, the character starts out leaning, and gets upright as the
+        /// platform turns. All of it follows its lower end, so places are told as if it stood upright on that all the time.
+        /// </summary>
+        private bool FindContactWhileLeaning(Vector3 place, Vector3 direction, float distance, Vector3 toComeBefore, Vector3 turnToCome, float reach, out Contact contact)
+        {
+            float whole = GetLean(toComeBefore - turnToCome);
+            int count = Mathf.Clamp(Mathf.CeilToInt(whole / LeanStep), 1, MaxLeanSteps);
+
+            for (int i = 0; i < count; i++)
+            {
+                if (!FindInPiece(i, count, out contact))
+                {
+                    continue;
+                }
+
+                if (whole == 0f)
+                {
+                    return true;
+                }
+
+                // Near enough to look closer.
+                for (int k = 0; k < FinerLeanSteps; k++)
+                {
+                    if (FindInPiece(i * FinerLeanSteps + k, count * FinerLeanSteps, out contact))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            contact = default;
+            return false;
+
+            bool FindInPiece(int index, int pieces, out Contact met)
+            {
+                float length = distance / pieces;
+                Vector3 lean = LeanOver(Vector3.Lerp(toComeBefore, turnToCome, (index + 0.5f) / pieces));
+                bool isFound = FindContact(place + direction * (length * index) + lean, direction, length, out met, reach);
+                met.Distance += length * index;
+                StandUpright();
+                return isFound;
+            }
+        }
+
+        /// <summary>How far the head gets while the platform turns and the feet stay. Zero as long as it turns around up.</summary>
+        private float GetLean(Vector3 turn)
+        {
+            float lean = Vector3.ProjectOnPlane(turn, Up).magnitude * Mathf.Deg2Rad * Height;
+            return lean > MinLean ? lean : 0f;
+        }
+
+        /// <summary>
+        /// As the character stands next to the platform when that still has so far to turn, though it is at the end of its turn already.
+        /// Until <see cref="StandUpright"/>, so that everything tells walls from floors as it does on the platform. Returns how far
+        /// the center shifts.
+        /// </summary>
+        private Vector3 LeanOver(Vector3 turnToCome)
+        {
+            upright = Up;
+
+            if (GetLean(turnToCome) == 0f)
+            {
+                return Vector3.zero;
+            }
+
+            Vector3 before = capOffset;
+            SetUp((ToRotation(turnToCome) * Up).normalized);
+            return capOffset - before;
+        }
+
+        private void StandUpright()
+        {
+            if (!Up.Equals(upright))
+            {
+                SetUp(upright);
+            }
+        }
+
+        /// <param name="turn">See <see cref="MovementRequest.CarrierTurn"/>.</param>
+        private static Quaternion ToRotation(Vector3 turn)
+        {
+            return Quaternion.AngleAxis(turn.magnitude, turn);
+        }
+
         /// <summary>The step on the platform that the way to a place leads into, straight or along a wall.</summary>
-        private bool FindMountedStep(Vector3 from, Vector3 to, out Vector3 at, out Contact step)
+        private bool FindMountedStep(Vector3 from, Vector3 to, Vector3 turnToCome, out Vector3 at, out Contact step)
         {
             Vector3 way = to - from;
             at = from;
             step = default;
             carrierFilter = CarrierFilter.AllButMounted;
             bool isFound = false;
+            Vector3 lean = LeanOver(turnToCome);
 
             for (int i = 0; i < 2 && !isFound && way.magnitude > MinMove; i++)
             {
                 Vector3 direction = way.normalized;
 
-                if (!FindContact(at, direction, way.magnitude, out step, GrazingReach))
+                if (!FindContact(at + lean, direction, way.magnitude, out step, GrazingReach))
                 {
                     break;
                 }
 
                 at += direction * step.Distance;
-                isFound = IsStep(at, step);
+                isFound = IsStep(at + lean, step);
                 way = Vector3.ProjectOnPlane(to - at, step.Normal);
             }
 
+            StandUpright();
             carrierFilter = CarrierFilter.Mounted;
             return isFound;
         }
 
         /// <summary>A character that is in a step on the platform meets walls there from above the step.</summary>
-        private Vector3 GetRaiseInStep()
+        private Vector3 GetRaiseInStep(Vector3 turnToCome)
         {
-            return intoStep != Vector3.zero ? Up * stepRaise : Vector3.zero;
+            return intoStep != Vector3.zero ? ToRotation(turnToCome) * Up * stepRaise : Vector3.zero;
         }
 
         /// <summary>
@@ -624,6 +799,9 @@ namespace ThanhDV.CharacterMovement
                 return into.magnitude > PlaneTolerance && IsWalkable(normal);
             }
 
+            // A wall that leans back is so much farther off higher up.
+            float slant = Mathf.Max(0f, Vector3.Dot(normal, Up)) / into.magnitude;
+            float reach = (Skin + ContactMargin) / into.magnitude;
             into.Normalize();
             float low = GetRaiseOver(place, met, Vector3.zero);
             return IsFreeAbove(stepHeight) || (low < stepHeight && IsFreeAbove(low));
@@ -631,7 +809,8 @@ namespace ThanhDV.CharacterMovement
             // What stands next to the step does not count, only the same face going on upwards.
             bool IsFreeAbove(float raise)
             {
-                return !FindContact(place + Up * raise, into, Skin, out Contact above) || Vector3.Dot(FlattenObstruction(above.Normal), into) > -MinFaceAgreement;
+                return !FindContact(place + Up * raise, into, reach + slant * raise, out Contact above) || above.Distance < slant * raise - reach
+                    || Vector3.Dot(FlattenObstruction(above.Normal), FlattenObstruction(normal)) < MinFaceAgreement;
             }
         }
 
@@ -671,9 +850,9 @@ namespace ThanhDV.CharacterMovement
         /// Whether walking meets nothing that is mounted on a turning platform. Seen from there, the way starts out turned by
         /// what the platform still has to turn, and ends in the direction of the walk.
         /// </summary>
-        private bool IsClearOfMounted(Vector3 selfMove, float turn, int count)
+        private bool IsClearOfMounted(Vector3 selfMove, Vector3 turn, int count)
         {
-            if (turn == 0f || carrierFrame == null)
+            if (turn == Vector3.zero || carrierFrame == null)
             {
                 return true;
             }
@@ -681,16 +860,17 @@ namespace ThanhDV.CharacterMovement
             carrierFilter = CarrierFilter.AllButMounted;
             bool isClear = true;
 
-            if (!IsFree(Position, selfMove.magnitude + Skin))
+            if (!IsFree(Position, selfMove.magnitude + GetLean(turn) + Skin))
             {
                 isClear = !FindContact(Position, selfMove.normalized, selfMove.magnitude, out _, GrazingReach);
                 Vector3 place = Position;
 
                 for (int i = 1; i <= count && isClear; i++)
                 {
-                    Vector3 next = Position + Quaternion.AngleAxis(turn * (count - i) / count, Up) * selfMove * i / count;
+                    Vector3 toCome = turn * (count - i) / count;
+                    Vector3 next = Position + ToRotation(toCome) * selfMove * i / count;
                     Vector3 step = next - place;
-                    isClear = !FindContact(place, step.normalized, step.magnitude, out _, GrazingReach);
+                    isClear = !FindContactWhileLeaning(place, step.normalized, step.magnitude, turn * (count - i + 1) / count, toCome, GrazingReach, out _);
                     place = next;
                 }
             }
@@ -699,12 +879,12 @@ namespace ThanhDV.CharacterMovement
             return isClear;
         }
 
-        /// <summary>Whether nothing but the platform is in the way.</summary>
-        private bool IsClear(Vector3 place, Vector3 step)
+        /// <summary>Whether nothing but the platform is in the way. See <see cref="FindContact"/> for how far it looks.</summary>
+        private bool IsClear(Vector3 place, Vector3 step, float reach = Skin)
         {
             float distance = step.magnitude;
             carrierFilter = CarrierFilter.Whole;
-            bool isClear = distance <= MinMove || !FindContact(place, step / distance, distance, out _);
+            bool isClear = distance <= MinMove || !FindContact(place, step / distance, distance, out _, reach);
             carrierFilter = CarrierFilter.None;
             return isClear;
         }
@@ -713,9 +893,9 @@ namespace ThanhDV.CharacterMovement
         /// Where the platform would take the character from here until the end of the tick, with nothing in the way. That is its
         /// place next to what is mounted there. Off the way of the carry, it also depends on how far the platform turns.
         /// </summary>
-        private Vector3 GetPlaceAtEnd(Vector3 carriedTo, Vector3 end, float turnToCome)
+        private Vector3 GetPlaceAtEnd(Vector3 carriedTo, Vector3 end, Vector3 turnToCome)
         {
-            return end + Quaternion.AngleAxis(turnToCome, Up) * (Position - carriedTo);
+            return end + ToRotation(turnToCome) * (Position - carriedTo);
         }
 
         /// <summary>
@@ -725,9 +905,9 @@ namespace ThanhDV.CharacterMovement
         /// A step is left to be climbed, also when the character is pressed against it: how far it is in there by now is seen from
         /// the place in <paramref name="front"/> of the step.
         /// </summary>
-        private bool TryKeepClearOfMounted(Vector3 place, Vector3 front, Vector3 carriedTo, Vector3 end, float turnToCome, Vector3 walkedInto, Vector3 walk)
+        private bool TryKeepClearOfMounted(Vector3 place, Vector3 front, Vector3 carriedTo, Vector3 end, Vector3 toComeBefore, Vector3 turnToCome, Vector3 walkedInto, Vector3 walk)
         {
-            Vector3 raise = GetRaiseInStep();
+            Vector3 raise = GetRaiseInStep(turnToCome);
             Vector3 reached = GetPlaceAtEnd(carriedTo, end, turnToCome);
             Vector3 way = reached - place;
             float length = way.magnitude;
@@ -735,7 +915,8 @@ namespace ThanhDV.CharacterMovement
             if (walkedInto != Vector3.zero)
             {
                 carrierFilter = CarrierFilter.AllButMounted;
-                bool isReached = FindContact(reached + raise, Quaternion.AngleAxis(turnToCome, Up) * -walkedInto, Skin, out _);
+                bool isReached = FindContact(reached + raise + LeanOver(turnToCome), ToRotation(turnToCome) * -walkedInto, Skin, out _);
+                StandUpright();
                 carrierFilter = CarrierFilter.Mounted;
 
                 if (isReached)
@@ -752,7 +933,7 @@ namespace ThanhDV.CharacterMovement
 
             Vector3 direction = way / length;
             carrierFilter = CarrierFilter.AllButMounted;
-            bool isMet = FindMountedWall(place + raise, direction, length, GrazingReach, grounded, out Contact step, out Contact wall);
+            bool isMet = FindMountedWall(place + raise, direction, length, GrazingReach, grounded, toComeBefore, turnToCome, out Contact step, out Contact wall);
             carrierFilter = CarrierFilter.Mounted;
             Vector3 stepAt = place + direction * step.Distance;
             bool isInStep = step.Collider != null;
@@ -761,14 +942,14 @@ namespace ThanhDV.CharacterMovement
             if (isMet)
             {
                 planeCount = 0;
-                AddObstruction(Quaternion.AngleAxis(-turnToCome, Up) * wall.Normal);
+                AddObstruction(ToRotation(-turnToCome) * wall.Normal);
                 isClear = TryLeaveMounted(wall.Normal, (length - wall.Distance) * -Vector3.Dot(direction, wall.Normal), turnToCome, out _);
                 reached = GetPlaceAtEnd(carriedTo, end, turnToCome);
             }
 
             if (grounded && (isMet || intoStep != Vector3.zero))
             {
-                isInStep = FindMountedStep(front, reached, out stepAt, out step);
+                isInStep = FindMountedStep(front, reached, turnToCome, out stepAt, out step);
             }
 
             intoStep = Vector3.zero;
@@ -785,14 +966,16 @@ namespace ThanhDV.CharacterMovement
                 return TryLeaveMounted(step.Normal, depth, turnToCome, out _) && isClear;
             }
 
-            if (Vector3.Dot(walk, Quaternion.AngleAxis(-turnToCome, Up) * step.Normal) >= 0f)
+            if (Vector3.Dot(walk, ToRotation(-turnToCome) * step.Normal) >= 0f)
             {
                 TryLeaveMounted(step.Normal, depth, turnToCome, out depth);
             }
 
+            stepAt += LeanOver(turnToCome);
             Vector3 outward = FlattenObstruction(step.Normal);
             intoStep = -outward * Mathf.Max(0f, depth) / Mathf.Max(Vector3.Dot(step.Normal, outward), PlaneTolerance);
             stepRaise = GetRaiseOver(stepAt, step, intoStep);
+            StandUpright();
             return isClear;
         }
 
@@ -800,10 +983,18 @@ namespace ThanhDV.CharacterMovement
         /// Out of what is in the way only, the part of the way along its face stays. <paramref name="depth"/> is measured along the
         /// normal, and so is what the world has <paramref name="left"/> of it.
         /// </summary>
-        private bool TryLeaveMounted(Vector3 normalAtEnd, float depth, float turnToCome, out float left)
+        private bool TryLeaveMounted(Vector3 normalAtEnd, float depth, Vector3 turnToCome, out float left)
         {
-            Vector3 normal = Quaternion.AngleAxis(-turnToCome, Up) * normalAtEnd;
-            Vector3 outward = grounded ? FlattenObstruction(normal) : normal;
+            Vector3 normal = ToRotation(-turnToCome) * normalAtEnd;
+            Vector3 outward = normal;
+
+            if (grounded)
+            {
+                // Up the platform where that slopes against it.
+                outward = FlattenObstruction(normal);
+                outward = (outward + Up * GetClimb(outward)).normalized;
+            }
+
             float slant = Mathf.Max(Vector3.Dot(normal, outward), PlaneTolerance);
             float distance = depth / slant;
             left = 0f;
@@ -816,7 +1007,9 @@ namespace ThanhDV.CharacterMovement
             bool isStopped = FindContact(Position, outward, distance, out Contact stop);
             Position += outward * (isStopped ? stop.Distance : distance);
             left = isStopped ? (distance - stop.Distance) * slant : 0f;
-            return !isStopped;
+
+            // Skimming along the platform may stop it right at the end.
+            return left <= ContactMargin;
         }
 
         private void SetCarrier(Collider value)
@@ -857,7 +1050,7 @@ namespace ThanhDV.CharacterMovement
         /// Walkable ground under the place the carry alone leads to, or null. A platform is already at its end pose, so it
         /// may be gone from here, and something may stop the carry on the way.
         /// </summary>
-        internal Collider FindSupportAfterCarry(Vector3[] carry, float deltaTime, out Vector3 normal, Collider carriedBy = null, float turn = 0f)
+        internal Collider FindSupportAfterCarry(Vector3[] carry, float deltaTime, out Vector3 normal, Collider carriedBy = null, Vector3 turn = default)
         {
             Vector3 start = Position;
             ForgetPlace();
@@ -927,13 +1120,15 @@ namespace ThanhDV.CharacterMovement
         /// Returns the normal of what is in the way on the platform, when the world stopped the character before it got there.
         /// Otherwise zero. See <see cref="StopAtMounted"/>.
         /// </summary>
-        private Vector3 MoveSubstep(Vector3 velocity, Vector3 carry, float substepTime, Vector3? placeAtEnd = null, float turnToCome = 0f)
+        private Vector3 MoveSubstep(Vector3 velocity, Vector3 carry, float substepTime, Vector3? placeAtEnd = null, Vector3 toComeBefore = default, Vector3 turnToCome = default)
         {
             Vector3 met = Vector3.zero;
             Vector3 mountedPlane = Vector3.zero;
             float share = 1f;
             planeCount = 0;
-            grounded = FindGround(out Contact standing, out groundNormal) && !IsLeavingGround(velocity, groundNormal);
+            bool isStanding = FindGround(out Contact standing, out groundNormal);
+            hasGroundLeft = !isStanding && placeAtEnd.HasValue && FindGroundAtEnd(placeAtEnd.Value, toComeBefore, out standing, out groundNormal);
+            grounded = (isStanding || hasGroundLeft) && !IsLeavingGround(velocity, groundNormal);
 
             if (grounded)
             {
@@ -954,13 +1149,13 @@ namespace ThanhDV.CharacterMovement
 
             if (placeAtEnd.HasValue)
             {
-                selfMove = StopAtMounted(walk, placeAtEnd.Value, turnToCome, grounded, out share, out met);
+                selfMove = StopAtMounted(walk, placeAtEnd.Value, toComeBefore, turnToCome, grounded, out share, out met);
                 approach *= share;
             }
 
             float startHeight = Vector3.Dot(Position, Up);
 
-            if (grounded && FindBankGuide(Vector3.ProjectOnPlane(selfMove, Up), carry, standing, out Vector3 carried, out Vector3 bankWall, out Vector3 bankAhead))
+            if (grounded && !hasGroundLeft && FindBankGuide(Vector3.ProjectOnPlane(selfMove, Up), carry, standing, out Vector3 carried, out Vector3 bankWall, out Vector3 bankAhead))
             {
                 // The wall only steers. What this tick really runs into is the bank itself.
                 Vector3 blocking = trackedIntent == Vector3.zero ? Vector3.zero : FindBankInTheWay(selfMove, carried);
@@ -1040,8 +1235,9 @@ namespace ThanhDV.CharacterMovement
                         withoutClimb = Vector3.ProjectOnPlane(walk, Up) + Vector3.Project(carryLeft, Up);
                         walk = Constrain(walk + carryLeft, ref withoutClimb) - carryLeft;
                         walk = grounded ? FollowGround(walk) : walk;
-                        Vector3 place = placeAtEnd.Value + Quaternion.AngleAxis(turnToCome, Up) * (Position - start - carry + carryLeft);
-                        selfMove = StopAtMounted(walk, place, turnToCome, grounded, out share, out met);
+                        toComeBefore = Vector3.Lerp(toComeBefore, turnToCome, share);
+                        Vector3 place = placeAtEnd.Value + ToRotation(turnToCome) * (Position - start - carry + carryLeft);
+                        selfMove = StopAtMounted(walk, place, toComeBefore, turnToCome, grounded, out share, out met);
                         approach = walk * share;
                     }
 
@@ -1078,7 +1274,7 @@ namespace ThanhDV.CharacterMovement
             float climbed = Mathf.Max(0f, Vector3.Dot(Position, Up) - startHeight);
             trail[trailCount++] = (Position, 1f);
 
-            if (grounded && !IsLeavingGround(velocity, groundNormal))
+            if (grounded && (!hasGroundLeft || turnToCome == Vector3.zero) && !IsLeavingGround(velocity, groundNormal))
             {
                 // Never less than what counts as standing, or a character that cannot step would hover there.
                 float maxDrop = Mathf.Max(stepHeight + climbed, GroundTolerance);
@@ -2139,6 +2335,7 @@ namespace ThanhDV.CharacterMovement
             }
 
             grounded = true;
+            hasGroundLeft = false;
             groundNormal = normal;
             groundOffset = GetGroundOffset(contact);
 
@@ -2408,14 +2605,15 @@ namespace ThanhDV.CharacterMovement
             if (grounded)
             {
                 withoutClimb = ClipToPlanes(withoutClimb);
-                float height = Mathf.Max(Vector3.Dot(withoutClimb, Up) + GetClimb(withoutClimb), GetClimb(clipped));
+                float height = Vector3.Dot(withoutClimb, Up) + GetClimb(withoutClimb);
+                height = hasGroundLeft ? height : Mathf.Max(height, GetClimb(clipped));
                 Vector3 following = Vector3.ProjectOnPlane(clipped, Up) + Up * height;
                 clipped = IsAllowedByPlanes(following, displacement.magnitude) ? following : clipped;
             }
 
             displacement = clipped;
 
-            if (grounded && Vector3.Dot(displacement, groundNormal) < 0f)
+            if (grounded && !hasGroundLeft && Vector3.Dot(displacement, groundNormal) < 0f)
             {
                 displacement = FollowGround(displacement);
             }
@@ -2507,7 +2705,7 @@ namespace ThanhDV.CharacterMovement
             return true;
         }
 
-        private bool IsLeavingGround(Vector3 velocity, Vector3 normal)
+        internal bool IsLeavingGround(Vector3 velocity, Vector3 normal)
         {
             return Vector3.Dot(velocity, Up) > PlaneTolerance && Vector3.Dot(velocity, normal) > PlaneTolerance;
         }
@@ -2522,7 +2720,7 @@ namespace ThanhDV.CharacterMovement
             return position - Up * (Height * 0.5f);
         }
 
-        private bool IsWalkable(Vector3 normal)
+        internal bool IsWalkable(Vector3 normal)
         {
             return Vector3.Dot(normal, Up) >= minWalkableDot;
         }
@@ -2547,6 +2745,20 @@ namespace ThanhDV.CharacterMovement
 
             KnowGround(supported, contact, normal);
             return supported;
+        }
+
+        /// <summary>What the character stands on next to the platform at the end of its way, told as if that were here.</summary>
+        private bool FindGroundAtEnd(Vector3 place, Vector3 turnToCome, out Contact contact, out Vector3 normal)
+        {
+            Vector3 here = Position;
+            Position = place + LeanOver(turnToCome);
+            bool isFound = FindGround(out contact, out normal);
+            Quaternion back = ToRotation(-turnToCome);
+            contact.Point = here + back * (contact.Point - Position);
+            normal = back * normal;
+            Position = here;
+            StandUpright();
+            return isFound;
         }
 
         private void KnowGround(bool supported, in Contact contact, Vector3 normal)
@@ -3327,9 +3539,14 @@ namespace ThanhDV.CharacterMovement
 
         private int Overlap(Vector3 position, float margin = ContactMargin)
         {
+            return Overlap(position - capOffset, position + capOffset, Radius + margin);
+        }
+
+        private int Overlap(Vector3 lower, Vector3 upper, float radius)
+        {
             while (true)
             {
-                int count = physicsScene.OverlapCapsule(position - capOffset, position + capOffset, Radius + margin, overlaps, collisionMask, QueryTriggerInteraction.Ignore);
+                int count = physicsScene.OverlapCapsule(lower, upper, radius, overlaps, collisionMask, QueryTriggerInteraction.Ignore);
 
                 if (count < overlaps.Length)
                 {

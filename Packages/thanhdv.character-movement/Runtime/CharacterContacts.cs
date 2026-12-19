@@ -48,7 +48,7 @@ namespace ThanhDV.CharacterMovement
         private const float TouchStep = 0.1f;
 
         private static readonly List<Pair> Pairs = new();
-        private static readonly Comparison<CharacterMover> ByPlace = ComparePlaces;
+        private static readonly Comparison<CharacterMover> ByPlace = (a, b) => ComparePlaces(a.Contact.Start, b.Contact.Start);
         private static readonly Comparison<Pair> ByTouch = CompareTouches;
 
         /// <summary>For each two characters whether they have met.</summary>
@@ -62,6 +62,9 @@ namespace ThanhDV.CharacterMovement
             public CharacterMover A;
             public CharacterMover B;
             public float Distance;
+
+            /// <summary>Half the length of both spines together, when they are parallel. That is simpler to work out.</summary>
+            public float? Spine;
             public bool IsMet;
 
             /// <summary>After how many steps of their way to each other they touch.</summary>
@@ -425,17 +428,17 @@ namespace ThanhDV.CharacterMovement
             }
         }
 
-        private static int ComparePlaces(CharacterMover a, CharacterMover b)
+        internal static int ComparePlaces(Vector3 a, Vector3 b)
         {
             int order = GetPlace(a).CompareTo(GetPlace(b));
-            order = order == 0 ? a.Contact.Start.x.CompareTo(b.Contact.Start.x) : order;
-            return order == 0 ? a.Contact.Start.y.CompareTo(b.Contact.Start.y) : order;
+            order = order == 0 ? a.x.CompareTo(b.x) : order;
+            return order == 0 ? a.y.CompareTo(b.y) : order;
         }
 
         /// <summary>Along a direction in which those in a row or in a grid have different places.</summary>
-        private static float GetPlace(CharacterMover mover)
+        private static float GetPlace(Vector3 position)
         {
-            return Vector3.Dot(mover.Contact.Start, new Vector3(0.6124f, 0.3571f, 0.7053f));
+            return Vector3.Dot(position, new Vector3(0.6124f, 0.3571f, 0.7053f));
         }
 
         private static int CompareTouches(Pair a, Pair b)
@@ -592,15 +595,27 @@ namespace ThanhDV.CharacterMovement
                     // Twice, because others may push them on.
                     float reach = distance + 4f * farthest;
                     Vector3 apart = a.Contact.Start - b.Contact.Start;
-                    float height = Vector3.Dot(apart, a.Motor.Up);
+                    float reachAlong = 0.5f * (a.Motor.Height + b.Motor.Height) + reach;
 
-                    if (apart.sqrMagnitude - height * height < reach * reach && Mathf.Abs(height) < 0.5f * (a.Motor.Height + b.Motor.Height) + reach
+                    // First what rules out most of them.
+                    if (apart.sqrMagnitude < reach * reach + reachAlong * reachAlong && IsNear(a, b, apart, reach, reachAlong)
                         && !met[i * movers.Count + k] && a.IsInSameWorld(b))
                     {
-                        Pairs.Add(new Pair { A = a, B = b, Distance = distance, Checked = -1 });
+                        Pairs.Add(new Pair { A = a, B = b, Distance = distance, Spine = GetSpine(a.Motor, b.Motor), Checked = -1 });
                     }
                 }
             }
+        }
+
+        private static bool IsNear(CharacterMover a, CharacterMover b, Vector3 apart, float reach, float reachAlong)
+        {
+            if (!Spines.AreParallel(a.Motor.Up, b.Motor.Up))
+            {
+                return apart.sqrMagnitude < reachAlong * reachAlong;
+            }
+
+            float height = Vector3.Dot(apart, a.Motor.Up);
+            return apart.sqrMagnitude - height * height < reach * reach && Mathf.Abs(height) < reachAlong;
         }
 
         /// <summary>True when somebody has to go somewhere else.</summary>
@@ -713,7 +728,7 @@ namespace ThanhDV.CharacterMovement
 
             if (pair.IsInTheWay)
             {
-                SlipOffHead(pair, pair.A.Motor.Up, deltaTime);
+                SlipOffHead(pair, deltaTime);
             }
         }
 
@@ -731,7 +746,7 @@ namespace ThanhDV.CharacterMovement
             {
                 Vector3 offset = GetOffset(pair, way * share);
                 float distance = offset.magnitude;
-                normal = distance > Tolerance ? offset / distance : GetSideways(pair.A.Motor.Up);
+                normal = distance > Tolerance ? offset / distance : Spines.GetSideways(pair.A.Motor.Up, pair.B.Motor.Up);
                 free = distance - pair.Distance;
                 float approach = -Vector3.Dot(way, normal);
 
@@ -756,33 +771,40 @@ namespace ThanhDV.CharacterMovement
             return false;
         }
 
+        private static float? GetSpine(KinematicMotor a, KinematicMotor b)
+        {
+            return Spines.AreParallel(a.Up, b.Up) ? 0.5f * (a.Height + b.Height) - a.Radius - b.Radius : null;
+        }
+
         /// <summary>From the spine of B to that of A, after A has gone so much more than B.</summary>
         private static Vector3 GetOffset(in Pair pair, Vector3 way)
         {
+            Vector3 apart = pair.A.Contact.Start - pair.B.Contact.Start + way;
+
+            if (!pair.Spine.HasValue)
+            {
+                return Spines.GetOffset(apart, pair.A.Motor.HalfSpine, pair.B.Motor.HalfSpine);
+            }
+
+            float spine = pair.Spine.Value;
             Vector3 up = pair.A.Motor.Up;
-            float spine = 0.5f * (pair.A.Motor.Height + pair.B.Motor.Height) - pair.A.Motor.Radius - pair.B.Motor.Radius;
-            Vector3 offset = pair.A.Contact.Start - pair.B.Contact.Start + way;
-            return offset - up * Mathf.Clamp(Vector3.Dot(offset, up), -spine, spine);
+            return apart - up * Mathf.Clamp(Vector3.Dot(apart, up), -spine, spine);
         }
 
-        private static void SlipOffHead(in Pair pair, Vector3 up, float deltaTime)
+        /// <summary>The one that has the other one below, as seen with its own head up.</summary>
+        private static void SlipOffHead(in Pair pair, float deltaTime)
         {
-            float balance = Vector3.Dot(pair.Normal, up);
+            bool isAOnTop = Vector3.Dot(pair.Normal, pair.A.Motor.Up) >= MaxBalance;
 
-            if (Mathf.Abs(balance) < MaxBalance)
+            if (!isAOnTop && Vector3.Dot(-pair.Normal, pair.B.Motor.Up) < MaxBalance)
             {
                 return;
             }
 
-            Vector3 aside = Vector3.ProjectOnPlane(pair.Normal, up) * Mathf.Sign(balance);
-            aside = aside.magnitude > Tolerance ? aside.normalized : GetSideways(up);
-            Body upper = (balance > 0f ? pair.A : pair.B).Contact;
-            upper.Move(aside * (SlipSpeed * deltaTime));
-        }
-
-        private static Vector3 GetSideways(Vector3 up)
-        {
-            return Vector3.ProjectOnPlane(Mathf.Abs(up.x) < 0.9f ? Vector3.right : Vector3.forward, up).normalized;
+            CharacterMover upper = isAOnTop ? pair.A : pair.B;
+            Vector3 aside = Vector3.ProjectOnPlane(isAOnTop ? pair.Normal : -pair.Normal, upper.Motor.Up);
+            aside = aside.magnitude > Tolerance ? aside.normalized : Spines.GetSideways(upper.Motor.Up, (isAOnTop ? pair.B : pair.A).Motor.Up);
+            upper.Contact.Move(aside * (SlipSpeed * deltaTime));
         }
 
         /// <summary>

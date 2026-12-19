@@ -60,7 +60,7 @@ namespace ThanhDV.CharacterMovement.Tests
             PlatformCarry.SampleRotation(rider.Position, Vector3.zero, Vector3.up, degrees, segments);
             platform.transform.rotation = Quaternion.AngleAxis(degrees, Vector3.up) * platform.transform.rotation;
             Physics.SyncTransforms();
-            return rider.Simulate(DeltaTime, input, segments, degrees);
+            return rider.Simulate(DeltaTime, input, segments, Vector3.up * degrees);
         }
 
         private float GetDeepestOverlap(Vector3 position)
@@ -170,7 +170,7 @@ namespace ThanhDV.CharacterMovement.Tests
             MovementResult result = motor.Move(new MovementRequest
             {
                 Carrier = floor,
-                CarrierTurn = -1f,
+                CarrierTurn = Vector3.up * -1f,
                 CarryDisplacements = new[] { Vector3.zero },
                 SelfVelocity = new Vector3(0.11f, 0f, 0.205f) / DeltaTime,
                 TrackedIntent = Vector3.forward,
@@ -192,7 +192,7 @@ namespace ThanhDV.CharacterMovement.Tests
             MovementResult result = motor.Move(new MovementRequest
             {
                 Carrier = floor,
-                CarrierTurn = -1f,
+                CarrierTurn = Vector3.up * -1f,
                 CarryDisplacements = new[] { Vector3.zero },
                 SelfVelocity = new Vector3(0.07f, 0f, 0.215f) / DeltaTime,
                 TrackedIntent = Vector3.right,
@@ -235,7 +235,7 @@ namespace ThanhDV.CharacterMovement.Tests
             MovementResult result = motor.Move(new MovementRequest
             {
                 Carrier = platform.GetComponentInChildren<Collider>(),
-                CarrierTurn = -1f,
+                CarrierTurn = Vector3.up * -1f,
                 CarryDisplacements = new[] { Vector3.zero },
                 SelfVelocity = Vector3.right * 0.23f / DeltaTime,
                 TrackedIntent = Vector3.right,
@@ -318,7 +318,7 @@ namespace ThanhDV.CharacterMovement.Tests
             MovementResult result = motor.Move(new MovementRequest
             {
                 Carrier = platform.GetComponentInChildren<Collider>(),
-                CarrierTurn = degrees,
+                CarrierTurn = Vector3.up * degrees,
                 CarryDisplacements = new[] { Vector3.forward * 0.1f, Vector3.back * 0.1f },
                 SelfVelocity = new Vector3(0.16f, 0f, 0.12f) / DeltaTime,
                 TrackedIntent = Vector3.forward,
@@ -417,7 +417,7 @@ namespace ThanhDV.CharacterMovement.Tests
                     {
                         Carrier = platform.GetComponentInChildren<Collider>(),
                         CarryDisplacements = carries,
-                        CarrierTurn = turn,
+                        CarrierTurn = Vector3.up * turn,
                         SelfVelocity = walk / DeltaTime,
                         TrackedIntent = walk.normalized,
                     }, DeltaTime);
@@ -590,7 +590,7 @@ namespace ThanhDV.CharacterMovement.Tests
             MovementResult result = motor.Move(new MovementRequest
             {
                 Carrier = platform.GetComponentInChildren<Collider>(),
-                CarrierTurn = 1f,
+                CarrierTurn = Vector3.up * 1f,
                 CarryDisplacements = new[] { Vector3.zero },
                 SelfVelocity = Vector3.left * 0.2f / DeltaTime,
                 TrackedIntent = Vector3.left,

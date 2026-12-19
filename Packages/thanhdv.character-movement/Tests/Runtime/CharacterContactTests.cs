@@ -93,7 +93,7 @@ namespace ThanhDV.CharacterMovement.Tests
             capsule.radius = Radius;
             capsule.center = new(0f, 0.9f, 0f);
             CharacterMover mover = go.AddComponent<CharacterMover>();
-            JsonUtility.FromJsonOverwrite($"{{\"motorSettings\":{{\"collisionMask\":{{\"m_Bits\":{collisionMask}}}}}}}", mover);
+            JsonUtility.FromJsonOverwrite($"{{\"motorSettings\":{{\"CollisionMask\":{{\"m_Bits\":{collisionMask}}}}}}}", mover);
             go.SetActive(true);
             Physics.SyncTransforms();
             return mover;

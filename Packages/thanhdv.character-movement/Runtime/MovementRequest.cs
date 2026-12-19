@@ -22,8 +22,8 @@ namespace ThanhDV.CharacterMovement
         /// </summary>
         internal Collider Carrier;
 
-        /// <summary>How far it turns around up in this tick, in degrees, at an even speed.</summary>
-        internal float CarrierTurn;
+        /// <summary>How far it turns in this tick, at an even speed: the axis, as long as the angle in degrees.</summary>
+        internal Vector3 CarrierTurn;
 
         /// <summary>The part of SelfVelocity that no phase writes. Resolved on its own as well, against the same surfaces.</summary>
         internal Vector3 SideVelocity;

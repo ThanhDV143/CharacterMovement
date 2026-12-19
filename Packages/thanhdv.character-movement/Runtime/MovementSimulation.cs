@@ -9,8 +9,8 @@ namespace ThanhDV.CharacterMovement
         private const float SpeedTolerance = KinematicMotor.SpeedTolerance;
 
         private readonly KinematicMotor motor;
-        private readonly Vector3 gravity;
         private readonly LocomotionSettings locomotion;
+        private Vector3 gravity;
         private Vector3 pendingAcceleration;
         private Vector3 pendingImpulse;
 
@@ -25,12 +25,30 @@ namespace ThanhDV.CharacterMovement
         private Vector3 supportNormal;
         private Vector3 lastGroundNormal;
 
+        // Where a second turn before the next tick starts from as well, so that it does not matter how many there are.
+        private bool hasTurned;
+        private bool stoodBeforeTurn;
+        private Vector3 velocityBeforeTurn;
+
         // What was asked for in the last tick that began on the ground. None before that.
         private float? lastGroundSpeed;
 
         public Vector3 SelfVelocity { get; private set; }
         public VelocityPhase ActivePhase { get; private set; }
         public Vector3 Position => motor.Position;
+
+        /// <summary>The axis of the capsule. Independent of gravity. See <see cref="Turn"/>.</summary>
+        public Vector3 Up => motor.Up;
+
+        /// <summary>
+        /// An acceleration in world space, independent of <see cref="Up"/>. On the ground, what of it pulls aside only moves the
+        /// character as far as it is stronger than GroundDeceleration. What is not finite is ignored.
+        /// </summary>
+        public Vector3 Gravity
+        {
+            get => gravity;
+            set => gravity = float.IsNaN(value.sqrMagnitude) || float.IsInfinity(value.sqrMagnitude) ? gravity : value;
+        }
 
         /// <summary>What it stood on at the end of the last tick, or null.</summary>
         internal Collider Support { get; private set; }
@@ -43,9 +61,8 @@ namespace ThanhDV.CharacterMovement
         public MovementSimulation(KinematicMotor motor, Vector3 gravity, LocomotionSettings locomotion = null)
         {
             this.motor = motor ?? throw new ArgumentNullException(nameof(motor));
-            this.gravity = gravity;
+            Gravity = gravity;
             this.locomotion = locomotion ?? new LocomotionSettings();
-            jumpedOffNormal = motor.Up;
         }
 
         public void BeginPhase(VelocityPhase phase)
@@ -67,9 +84,12 @@ namespace ThanhDV.CharacterMovement
         }
 
         /// <summary>Moves without collision and drops all motion.</summary>
-        public void Teleport(Vector3 position)
+        /// <param name="up">Also turns it, without looking for room. None, or one of no length, keeps the old one.</param>
+        public void Teleport(Vector3 position, Vector3 up = default)
         {
-            motor.Position = position;
+            motor.Teleport(position, up);
+            jumpedOffNormal = lastGroundNormal = Vector3.zero;
+            hasTurned = false;
             SelfVelocity = Vector3.zero;
             ActivePhase = null;
             Support = null;
@@ -78,15 +98,48 @@ namespace ThanhDV.CharacterMovement
             pendingImpulse = Vector3.zero;
         }
 
-        public MovementResult Simulate(float deltaTime, MovementInput input = default, Vector3[] carryDisplacements = null)
+        /// <summary>
+        /// Turns the capsule, before the tick is simulated. On the ground about its feet, otherwise about its center, or the other
+        /// way round where that does not fit. When something is in the way it stays as it is, so ask again in the next tick. Turn
+        /// little by little for a smooth look. The velocity stays the same in the world. A direction of no length is ignored.
+        /// </summary>
+        public TurnResult Turn(Vector3 up)
         {
-            return Simulate(deltaTime, input, carryDisplacements, 0f);
+            if (!motor.IsOtherUp(up))
+            {
+                return TurnResult.Unchanged;
+            }
+
+            if (!hasTurned)
+            {
+                // On the ground the velocity is horizontal and the motor adds the climb. Horizontal will be something else now.
+                stoodBeforeTurn = IsGrounded;
+                lastGroundNormal = stoodBeforeTurn ? supportNormal : lastGroundNormal;
+                velocityBeforeTurn = stoodBeforeTurn && ActivePhase == null ? SelfVelocity + motor.Up * GetClimbSpeed(SelfVelocity, supportNormal) : SelfVelocity;
+            }
+
+            if (motor.Turn(up, IsGrounded) == TurnResult.Blocked)
+            {
+                return TurnResult.Blocked;
+            }
+
+            hasTurned = true;
+            Support = motor.FindSupportHere(out supportNormal);
+            bool isHeld = stoodBeforeTurn && ActivePhase == null && Support is not null && !motor.IsLeavingGround(velocityBeforeTurn, supportNormal);
+            SelfVelocity = isHeld ? Vector3.ProjectOnPlane(velocityBeforeTurn, motor.Up) : velocityBeforeTurn;
+            return TurnResult.Turned;
         }
 
-        /// <param name="carrierTurn">How far the platform turns around up in this tick, in degrees.</param>
-        internal MovementResult Simulate(float deltaTime, MovementInput input, Vector3[] carryDisplacements, float carrierTurn)
+        public MovementResult Simulate(float deltaTime, MovementInput input = default, Vector3[] carryDisplacements = null)
+        {
+            return Simulate(deltaTime, input, carryDisplacements, Vector3.zero);
+        }
+
+        /// <param name="carrierTurn">See <see cref="MovementRequest.CarrierTurn"/>.</param>
+        internal MovementResult Simulate(float deltaTime, MovementInput input, Vector3[] carryDisplacements, Vector3 carrierTurn)
         {
             VelocityPhase phase = ActivePhase;
+            hasTurned = false;
 
             // Only now: other characters may have moved it after its own move.
             lastGroundNormal = IsGrounded ? supportNormal : lastGroundNormal;
@@ -94,7 +147,7 @@ namespace ThanhDV.CharacterMovement
             // Checked again: the ground or the character may have been moved since the last tick.
             bool supported = motor.FindSupportAfterCarry(carryDisplacements, deltaTime, out Vector3 groundNormal, Support, carrierTurn) != null;
             bool grounded = supported && !IsRising;
-            bool jumps = phase == null && input.Jump && (grounded || (input.JumpsLate && !IsRising));
+            bool jumps = phase == null && input.Jump && GetPull() > 0f && (grounded || (input.JumpsLate && !IsRising && motor.IsWalkable(lastGroundNormal)));
             Vector3 velocity = SelfVelocity;
 
             if (grounded)
@@ -121,7 +174,7 @@ namespace ThanhDV.CharacterMovement
             }
             else if (phase != null || !IsRising || Vector3.Dot(velocity, jumpedOffNormal) <= SpeedTolerance)
             {
-                jumpedOffNormal = motor.Up;
+                jumpedOffNormal = Vector3.zero;
             }
 
             if (phase != null)
@@ -132,17 +185,19 @@ namespace ThanhDV.CharacterMovement
             // Before locomotion: braking then cancels a push weaker than itself and only lets the excess through.
             velocity += pendingAcceleration * deltaTime;
             pendingAcceleration = Vector3.zero;
+            Vector3 gravityAside = grounded && phase == null ? Vector3.ProjectOnPlane(gravity, motor.Up) : Vector3.zero;
+            velocity += gravityAside * deltaTime;
 
             if (phase == null)
             {
-                Vector3 steeringNormal = locomotion.KeepClimbSpeed ? jumpedOffNormal : motor.Up;
+                Vector3 steeringNormal = locomotion.KeepClimbSpeed && motor.IsWalkable(jumpedOffNormal) ? jumpedOffNormal : motor.Up;
                 Vector3 steered = ApplyLocomotion(velocity, input, grounded, grounded ? groundNormal : steeringNormal, deltaTime);
                 velocity = grounded ? steered : velocity + motor.StopAtBanks(steered - velocity);
             }
 
             if (phase == null || phase.GravityMode == GravityMode.Apply)
             {
-                velocity += gravity * deltaTime;
+                velocity += (gravity - gravityAside) * deltaTime;
             }
 
             velocity += pendingImpulse;
@@ -253,9 +308,14 @@ namespace ThanhDV.CharacterMovement
             return velocity - planar + Vector3.MoveTowards(planar, target, rate * deltaTime);
         }
 
+        private float GetPull()
+        {
+            return -Vector3.Dot(gravity, motor.Up);
+        }
+
         private float GetJumpSpeed(float deltaTime)
         {
-            float pull = Mathf.Max(0f, -Vector3.Dot(gravity, motor.Up));
+            float pull = GetPull();
 
             // Gravity already acts in the jump tick. Half a tick of it is given back so the height does not depend on the tick rate.
             return Mathf.Sqrt(2f * pull * locomotion.JumpHeight) + 0.5f * pull * deltaTime;
