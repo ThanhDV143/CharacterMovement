@@ -129,7 +129,7 @@ namespace ThanhDV.CharacterMovement.Tests
             for (int tick = 0; tick < 20; tick++)
             {
                 turned = Quaternion.AngleAxis(degrees, Vector3.up) * turned;
-                Turn(platform, rider, degrees, 44, new() { Move = turned * Vector3.forward });
+                Turn(platform, rider, degrees, 44, new() { Move = turned * Vector3.forward, Speed = 4f });
                 Assert.Less(GetDeepestOverlap(rider.Position), 1e-3f, $"tick {tick}");
             }
 
@@ -150,7 +150,7 @@ namespace ThanhDV.CharacterMovement.Tests
             for (int tick = 0; tick < 150; tick++)
             {
                 turned = Quaternion.AngleAxis(degrees, Vector3.up) * turned;
-                Turn(platform, rider, degrees, 4, new() { Move = turned * new Vector3(tick % 50 < 25 ? 0.4f : -0.4f, 0f, 1f) });
+                Turn(platform, rider, degrees, 4, new() { Move = turned * new Vector3(tick % 50 < 25 ? 0.4f : -0.4f, 0f, 1f), Speed = 4f });
                 float gap = 0.475f - Radius - (Quaternion.Inverse(turned) * rider.Position).z;
                 // Grazing along a face uses up a part of the skin, never all of it.
                 Assert.Greater(gap, 5e-4f, $"tick {tick}");
@@ -296,7 +296,7 @@ namespace ThanhDV.CharacterMovement.Tests
             for (int i = 1; i <= ticks; i++)
             {
                 Vector3 move = Quaternion.AngleAxis(degrees * i, Vector3.up) * Vector3.left * input;
-                MovementResult result = Turn(platform, rider, degrees, segments, new MovementInput { Move = move });
+                MovementResult result = Turn(platform, rider, degrees, segments, new MovementInput { Move = move, Speed = 4f });
                 Assert.IsFalse(result.IntentBlocked, $"tick {i}");
                 Assert.IsTrue(rider.IsGrounded, $"tick {i}");
                 Assert.Less(GetDeepestOverlap(rider.Position), 1e-3f, $"tick {i}");
@@ -675,7 +675,7 @@ namespace ThanhDV.CharacterMovement.Tests
                 Physics.SyncTransforms();
                 float before = rider.Position.z;
 
-                rider.Simulate(DeltaTime, new() { Move = new Vector3(1f, 0f, 1f).normalized, Sprint = true }, new[] { carry });
+                rider.Simulate(DeltaTime, new() { Move = new Vector3(1f, 0f, 1f).normalized, Speed = 7f }, new[] { carry });
 
                 // It is still getting faster, and nothing but the wall is there to slow it down.
                 float advance = rider.Position.z - before;

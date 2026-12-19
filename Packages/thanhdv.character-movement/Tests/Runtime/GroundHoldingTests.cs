@@ -92,7 +92,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
             for (int tick = 0; tick < 500; tick++)
             {
-                MovementResult result = simulation.Simulate(DeltaTime, new() { Move = Quaternion.Euler(0f, -20f, 0f) * Vector3.right });
+                MovementResult result = simulation.Simulate(DeltaTime, new() { Move = Quaternion.Euler(0f, -20f, 0f) * Vector3.right, Speed = 4f });
                 // Neither the snap nor the settling on a floor right below.
                 float aside = Aside(result.Snap + result.Settling).magnitude;
                 sum += aside;
@@ -205,7 +205,7 @@ namespace ThanhDV.CharacterMovement.Tests
             }
 
             Vector3[] carry = isCarried ? new[] { Vector3.right * 0.01f, Vector3.right * 0.01f } : null;
-            MovementInput input = new() { Move = Quaternion.Euler(0f, -20f, 0f) * Vector3.right, Sprint = true };
+            MovementInput input = new() { Move = Quaternion.Euler(0f, -20f, 0f) * Vector3.right, Speed = 7f };
             MovementSimulation simulation = Create(new(0f, Foot, -3f));
 
             void Run()

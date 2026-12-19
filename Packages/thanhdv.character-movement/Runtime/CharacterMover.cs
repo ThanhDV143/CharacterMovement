@@ -13,6 +13,7 @@ namespace ThanhDV.CharacterMovement
     {
         private const float MinShift = 1e-5f;
         private const float MaxMissedShift = 2e-4f;
+        private const float TimeTolerance = 1e-4f;
 
         /// <summary>Cosine. Who steers farther away from where it wanted to go may turn back.</summary>
         private const float SameInput = 0.9f;
@@ -26,7 +27,8 @@ namespace ThanhDV.CharacterMovement
         private Vector3 centerOffset;
         private KinematicMotor motor;
         private MovementSimulation simulation;
-        private bool jumpRequested;
+        private float jumpTimeLeft;
+        private float airTime;
         private Collider contactSupport;
         private Vector3 contactNormal;
         private Vector3 lastStep;
@@ -35,7 +37,15 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>World-space move direction. Kept until changed.</summary>
         public Vector3 MoveInput { get; set; }
-        public bool SprintInput { get; set; }
+
+        /// <inheritdoc cref="MovementInput.Speed"/>
+        [field: SerializeField] public float MoveSpeed { get; set; } = 4f;
+
+        /// <summary>
+        /// In seconds. A call of <see cref="Jump"/> that comes earlier than the ground by no more than this, or later than its end,
+        /// still works. Zero switches that off.
+        /// </summary>
+        [field: SerializeField, Min(0f)] public float JumpTolerance { get; set; } = 0.1f;
 
         public Vector3 Velocity => simulation.SelfVelocity;
         public bool IsGrounded => simulation.IsGrounded;
@@ -44,7 +54,8 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>
         /// Velocity of the platform that the character stood on when the last tick began, where it stood. Not part of
-        /// <see cref="Velocity"/>: to keep it in a jump, add it as an impulse together with the call of <see cref="Jump"/>.
+        /// <see cref="Velocity"/>: to keep it in a jump, add it as an impulse after the tick in which <see cref="MovementResult.Jumped"/> is set.
+        /// Zero once it has left the platform, so also in a jump that comes late, see <see cref="JumpTolerance"/>.
         /// </summary>
         public Vector3 PlatformVelocity { get; private set; }
 
@@ -108,8 +119,14 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Moves as if there were no other characters.</summary>
         internal void Tick()
         {
-            MovementInput input = new() { Move = MoveInput, Sprint = SprintInput, Jump = jumpRequested };
-            jumpRequested = false;
+            airTime = simulation.IsGrounded ? 0f : airTime + Time.fixedDeltaTime;
+            MovementInput input = new()
+            {
+                Move = MoveInput,
+                Speed = MoveSpeed,
+                Jump = jumpTimeLeft > 0f,
+                JumpsLate = JumpTolerance > 0f && airTime < JumpTolerance + TimeTolerance,
+            };
 
             MovingPlatform platform = MovingPlatform.Find(simulation.Support);
             Vector3[] carry = null;
@@ -125,6 +142,8 @@ namespace ThanhDV.CharacterMovement
             PlatformTurnSpeed = turn / Time.fixedDeltaTime;
             Vector3 start = simulation.Position;
             LastResult = simulation.Simulate(Time.fixedDeltaTime, input, carry, turn);
+            jumpTimeLeft = LastResult.Jumped ? 0f : jumpTimeLeft - Time.fixedDeltaTime;
+            airTime = LastResult.Jumped ? float.PositiveInfinity : airTime;
             Contact.Begin(start, simulation.Position, simulation.SelfVelocity * Time.fixedDeltaTime, motor.Up, carry == null && !motor.HasMetPlatform);
             contactSupport = LastResult.Support;
             contactNormal = LastResult.SupportNormal;
@@ -240,10 +259,10 @@ namespace ThanhDV.CharacterMovement
             body.MovePosition(simulation.Position - centerOffset);
         }
 
-        /// <summary>Jumps in the next tick if grounded then.</summary>
+        /// <summary>Jumps in the next tick if grounded then. See <see cref="JumpTolerance"/>.</summary>
         public void Jump()
         {
-            jumpRequested = true;
+            jumpTimeLeft = JumpTolerance + TimeTolerance;
         }
 
         /// <inheritdoc cref="MovementSimulation.AddAcceleration"/>
@@ -270,7 +289,8 @@ namespace ThanhDV.CharacterMovement
             simulation.Teleport(position + centerOffset);
             Contact.IsGone = true;
             lastStep = progress = Vector3.zero;
-            jumpRequested = false;
+            jumpTimeLeft = 0f;
+            airTime = float.PositiveInfinity;
             LastResult = default;
             PlatformVelocity = Vector3.zero;
             PlatformTurnSpeed = 0f;

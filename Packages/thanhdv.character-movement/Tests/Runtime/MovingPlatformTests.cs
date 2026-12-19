@@ -559,13 +559,15 @@ namespace ThanhDV.CharacterMovement.Tests
             driver.Tick = () => platform.MoveTo(Origin + Vector3.right * (5f * ++count * Time.fixedDeltaTime), Quaternion.identity);
             yield return WaitTicks(10);
             mover.Jump();
+            yield return WaitTicks(1);
+            Assert.IsTrue(mover.LastResult.Jumped);
 
             if (isKept)
             {
                 mover.AddImpulse(mover.PlatformVelocity);
             }
 
-            yield return WaitTicks(2);
+            yield return WaitTicks(1);
             Assert.IsFalse(mover.IsGrounded);
             Assert.AreEqual(isKept ? 5f : 0f, mover.Velocity.x, isKept ? 0.5f : 1e-3f);
         }

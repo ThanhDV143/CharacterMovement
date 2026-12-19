@@ -375,7 +375,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
                 for (int tick = 0; tick < 200; tick++)
                 {
-                    simulation.Simulate(DeltaTime, new() { Move = Vector3.right, Sprint = sprint });
+                    simulation.Simulate(DeltaTime, new() { Move = Vector3.right, Speed = sprint ? 7f : 4f });
 
                     if (simulation.Position.x > 10f)
                     {
@@ -742,7 +742,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
             for (int i = 0; i < 200; i++)
             {
-                simulation.Simulate(DeltaTime, new MovementInput { Move = direction, Jump = i % 25 == 5 });
+                simulation.Simulate(DeltaTime, new MovementInput { Move = direction, Jump = i % 25 == 5, Speed = 4f });
 
                 Vector3 foot = motor.Position + Vector3.down * (Height * 0.5f - Radius);
                 Assert.Greater(Vector3.Dot(foot, ground), Radius, $"tick {i}");
@@ -1249,7 +1249,7 @@ namespace ThanhDV.CharacterMovement.Tests
         {
             CreateSlope(1f, 57f);
             CreateFloor();
-            MovementInput input = new() { Move = new(1f, 0f, 0.3f), Sprint = true };
+            MovementInput input = new() { Move = new(1f, 0f, 0.3f), Speed = 7f };
 
             for (int i = 0; i < 30; i++)
             {
@@ -1281,7 +1281,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
             for (int i = 0; i < 15; i++)
             {
-                simulation.Simulate(0.02f, new MovementInput { Move = Vector3.right });
+                simulation.Simulate(0.02f, new MovementInput { Move = Vector3.right, Speed = 4f });
             }
 
             Assert.IsTrue(simulation.IsGrounded);
@@ -1299,7 +1299,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
             for (int i = 0; i < 100; i++)
             {
-                simulation.Simulate(0.02f, new MovementInput { Move = Vector3.right });
+                simulation.Simulate(0.02f, new MovementInput { Move = Vector3.right, Speed = 4f });
             }
 
             Assert.AreEqual(0.9f + KinematicMotor.Skin, simulation.Position.y, 1e-3f);

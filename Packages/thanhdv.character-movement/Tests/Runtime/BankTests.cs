@@ -195,7 +195,7 @@ namespace ThanhDV.CharacterMovement.Tests
             for (int start = 0; start < 6; start++)
             {
                 MovementSimulation simulation = CreateStanding(-1.2f - start * 0.057f, -0.1f);
-                MovementInput input = new() { Move = Heading(heading), Sprint = sprint };
+                MovementInput input = new() { Move = Heading(heading), Speed = sprint ? 7f : 4f };
                 float first = simulation.Position.x;
 
                 for (int tick = 0; tick < ticks; tick++)
@@ -257,7 +257,7 @@ namespace ThanhDV.CharacterMovement.Tests
                     speed = Mathf.Min(speed + 50f / rate, sprint ? 7f : 4f);
                     free += speed / rate;
 
-                    simulation.Simulate(1f / rate, new() { Move = Heading(heading), Sprint = sprint });
+                    simulation.Simulate(1f / rate, new() { Move = Heading(heading), Speed = sprint ? 7f : 4f });
 
                     string where = $"start {start}, tick {tick}, at {simulation.Position:F3}";
                     Assert.IsTrue(simulation.IsGrounded, where);
@@ -336,7 +336,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
                 for (int tick = 0; tick < 0.5f * rate; tick++)
                 {
-                    simulation.Simulate(1f / rate, new() { Move = Vector3.right, Sprint = true });
+                    simulation.Simulate(1f / rate, new() { Move = Vector3.right, Speed = 7f });
                     Assert.AreEqual(0.3f, simulation.Position.z, 1e-3f, $"start {start}, tick {tick}, at {simulation.Position:F3}");
                     Assert.IsTrue(simulation.IsGrounded, $"start {start}, tick {tick}, at {simulation.Position:F3}");
                 }
@@ -355,7 +355,7 @@ namespace ThanhDV.CharacterMovement.Tests
             for (int tick = 0; GetGapToBank(simulation.Position, 60f, 0f) > 0.09f; tick++)
             {
                 Vector3 before = simulation.Position;
-                simulation.Simulate(DeltaTime, new() { Move = Heading(30f) });
+                simulation.Simulate(DeltaTime, new() { Move = Heading(30f), Speed = 4f });
                 Vector3 way = Vector3.ProjectOnPlane(simulation.Position - before, Vector3.up);
                 Assert.Less(Vector3.Angle(Heading(30f), way), 0.5f, $"tick {tick}, at {simulation.Position:F3}");
             }
@@ -379,7 +379,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
             for (int tick = 0; tick < rate; tick++)
             {
-                simulation.Simulate(1f / rate, new() { Move = Heading(heading), Sprint = true });
+                simulation.Simulate(1f / rate, new() { Move = Heading(heading), Speed = 7f });
                 Assert.IsFalse(simulation.IsGrounded && simulation.Position.x > end, $"tick {tick}, at {simulation.Position:F3}");
             }
 
@@ -430,7 +430,7 @@ namespace ThanhDV.CharacterMovement.Tests
             CreateRamp(grade);
             CreateBank(60f, grade);
             MovementSimulation simulation = CreateStanding(-1f, -0.3f);
-            MovementInput input = new() { Move = Heading(heading), Sprint = sprint };
+            MovementInput input = new() { Move = Heading(heading), Speed = sprint ? 7f : 4f };
             Vector3 start = simulation.Position;
             bool reached = false;
 
@@ -482,7 +482,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
             for (int tick = 0; tick < 60; tick++)
             {
-                simulation.Simulate(DeltaTime, new() { Move = Heading(heading) });
+                simulation.Simulate(DeltaTime, new() { Move = Heading(heading), Speed = 4f });
                 float foot = simulation.Position.y - Height * 0.5f;
 
                 // Past the edge for good and still above the floor.
@@ -593,7 +593,7 @@ namespace ThanhDV.CharacterMovement.Tests
             Vector3 position = CreateFloorBetweenBanks(Gap, Quaternion.Euler(0f, 0f, -slope), false, (52f, 0f));
             MovementSimulation simulation = new(new(PhysicsScene, Radius, Height, position, new() { StepHeight = stepHeight }), Gravity);
 
-            simulation.Simulate(DeltaTime, new() { Move = Quaternion.Euler(0f, heading, 0f) * Vector3.forward * input });
+            simulation.Simulate(DeltaTime, new() { Move = Quaternion.Euler(0f, heading, 0f) * Vector3.forward * input, Speed = 4f });
 
             Vector3 moved = simulation.Position - position;
             Assert.IsTrue(simulation.IsGrounded);
@@ -631,7 +631,7 @@ namespace ThanhDV.CharacterMovement.Tests
             {
                 Vector3 before = simulation.Position;
                 bool wasGrounded = simulation.IsGrounded;
-                simulation.Simulate(1f / rate, new() { Move = Quaternion.Euler(0f, heading, 0f) * Vector3.forward * 0.05f });
+                simulation.Simulate(1f / rate, new() { Move = Quaternion.Euler(0f, heading, 0f) * Vector3.forward * 0.05f, Speed = 4f });
                 switches += tick > 0 && simulation.IsGrounded != wasGrounded ? 1 : 0;
                 Assert.Less(Vector3.ProjectOnPlane(simulation.Position - before, Vector3.up).magnitude, MaxPush + 0.2f / rate, $"tick {tick}");
             }
@@ -772,7 +772,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
                 for (int tick = 0; tick < 12; tick++)
                 {
-                    simulation.Simulate(DeltaTime, new() { Move = Quaternion.Euler(0f, yaw + heading, 0f) * Vector3.back });
+                    simulation.Simulate(DeltaTime, new() { Move = Quaternion.Euler(0f, yaw + heading, 0f) * Vector3.back, Speed = 4f });
                     Assert.Less(simulation.Position.y, position.y + 1e-3f, $"heading {heading}, tick {tick}");
                     Assert.IsTrue(simulation.IsGrounded, $"heading {heading}, tick {tick}");
                 }
@@ -1051,7 +1051,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
             for (int tick = 0; tick < 30; tick++)
             {
-                simulation.Simulate(DeltaTime, new() { Move = Vector3.right });
+                simulation.Simulate(DeltaTime, new() { Move = Vector3.right, Speed = 4f });
                 Assert.IsTrue(simulation.IsGrounded, $"tick {tick}");
             }
 

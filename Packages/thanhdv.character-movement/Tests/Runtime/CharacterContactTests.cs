@@ -123,7 +123,7 @@ namespace ThanhDV.CharacterMovement.Tests
             }
             else
             {
-                mover.SprintInput = speed > 4f;
+                mover.MoveSpeed = speed;
                 mover.MoveInput = direction;
             }
         }

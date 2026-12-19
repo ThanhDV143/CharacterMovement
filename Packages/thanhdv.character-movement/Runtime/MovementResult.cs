@@ -16,6 +16,9 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Normal of the ground it stands on, or up without support.</summary>
         public Vector3 SupportNormal { get; internal set; }
 
+        /// <summary>It jumped in this tick.</summary>
+        public bool Jumped { get; internal set; }
+
         /// <summary>
         /// No support, yet no way down either: the character hangs between faces that are all too steep, and cannot jump.
         /// Steering may free it. If it stays wedged, it is up to the game to help, for example with an impulse.

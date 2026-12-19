@@ -21,6 +21,13 @@ namespace ThanhDV.CharacterMovement
         // Slope that the character jumped off and still rises from. Up when there is none.
         private Vector3 jumpedOffNormal;
 
+        // Of what it stood on at the end of the last tick, and of the last tick that left it grounded.
+        private Vector3 supportNormal;
+        private Vector3 lastGroundNormal;
+
+        // What was asked for in the last tick that began on the ground. None before that.
+        private float? lastGroundSpeed;
+
         public Vector3 SelfVelocity { get; private set; }
         public VelocityPhase ActivePhase { get; private set; }
         public Vector3 Position => motor.Position;
@@ -28,8 +35,8 @@ namespace ThanhDV.CharacterMovement
         /// <summary>What it stood on at the end of the last tick, or null.</summary>
         internal Collider Support { get; private set; }
 
-        /// <summary>Supported at the end of the last tick and not moving up.</summary>
-        public bool IsGrounded => Support != null && !IsRising;
+        /// <summary>Supported at the end of the last tick and not moving up. Still true when that ground has been destroyed since.</summary>
+        public bool IsGrounded => Support is not null && !IsRising;
 
         private bool IsRising => Vector3.Dot(SelfVelocity, motor.Up) > SpeedTolerance;
 
@@ -66,6 +73,7 @@ namespace ThanhDV.CharacterMovement
             SelfVelocity = Vector3.zero;
             ActivePhase = null;
             Support = null;
+            lastGroundSpeed = null;
             pendingAcceleration = Vector3.zero;
             pendingImpulse = Vector3.zero;
         }
@@ -80,14 +88,26 @@ namespace ThanhDV.CharacterMovement
         {
             VelocityPhase phase = ActivePhase;
 
+            // Only now: other characters may have moved it after its own move.
+            lastGroundNormal = IsGrounded ? supportNormal : lastGroundNormal;
+
             // Checked again: the ground or the character may have been moved since the last tick.
             bool supported = motor.FindSupportAfterCarry(carryDisplacements, deltaTime, out Vector3 groundNormal, Support, carrierTurn) != null;
             bool grounded = supported && !IsRising;
-            bool jumps = phase == null && grounded && input.Jump;
+            bool jumps = phase == null && input.Jump && (grounded || (input.JumpsLate && !IsRising));
             Vector3 velocity = SelfVelocity;
 
+            if (grounded)
+            {
+                lastGroundSpeed = input.Speed;
+            }
+            else if (jumps)
+            {
+                groundNormal = lastGroundNormal;
+            }
+
             // The ground has taken up the fall. What is left of it must not weaken a jump.
-            if (grounded && phase == null)
+            if (jumps || (grounded && phase == null))
             {
                 velocity = motor.RemoveDownward(velocity);
             }
@@ -116,7 +136,8 @@ namespace ThanhDV.CharacterMovement
             if (phase == null)
             {
                 Vector3 steeringNormal = locomotion.KeepClimbSpeed ? jumpedOffNormal : motor.Up;
-                velocity = ApplyLocomotion(velocity, input, grounded, grounded ? groundNormal : steeringNormal, deltaTime);
+                Vector3 steered = ApplyLocomotion(velocity, input, grounded, grounded ? groundNormal : steeringNormal, deltaTime);
+                velocity = grounded ? steered : velocity + motor.StopAtBanks(steered - velocity);
             }
 
             if (phase == null || phase.GravityMode == GravityMode.Apply)
@@ -133,7 +154,7 @@ namespace ThanhDV.CharacterMovement
             }
 
             // On the ground the velocity is horizontal and the motor adds the climb. That part must not get lost in the air.
-            if (phase == null && grounded && locomotion.KeepClimbSpeed && Vector3.Dot(velocity, motor.Up) > SpeedTolerance)
+            if ((jumps || (grounded && phase == null)) && locomotion.KeepClimbSpeed && Vector3.Dot(velocity, motor.Up) > SpeedTolerance)
             {
                 velocity += motor.Up * Mathf.Max(0f, GetClimbSpeed(jumps ? takeoffVelocity : velocity, groundNormal));
             }
@@ -149,8 +170,10 @@ namespace ThanhDV.CharacterMovement
                 StopsOnContact = phase != null && phase.EndOnContact,
             };
             MovementResult result = motor.MoveInSameTick(request, deltaTime);
+            result.Jumped = jumps;
             SelfVelocity = result.ResolvedVelocity;
             Support = result.Support;
+            supportNormal = result.SupportNormal;
 
             // What locomotion gained in the jump tick turns into climb speed only now, as far as no wall has taken it away.
             if (jumps && locomotion.KeepClimbSpeed && IsRising)
@@ -175,12 +198,12 @@ namespace ThanhDV.CharacterMovement
         }
 
         /// <summary>After the character was moved aside by another one. What it still walks then is what that one has left of it.</summary>
-        internal void EndContact(Vector3 selfVelocity, Collider support, Vector3 supportNormal, ref MovementResult result)
+        internal void EndContact(Vector3 selfVelocity, Collider support, Vector3 normal, ref MovementResult result)
         {
             Vector3 lost = SelfVelocity - selfVelocity;
             SelfVelocity = result.ResolvedVelocity = selfVelocity;
             Support = result.Support = support;
-            result.SupportNormal = support == null ? motor.Up : supportNormal;
+            supportNormal = result.SupportNormal = support is null ? motor.Up : normal;
 
             if (lost == Vector3.zero || ActivePhase == null)
             {
@@ -204,7 +227,7 @@ namespace ThanhDV.CharacterMovement
         {
             Vector3 planar = Vector3.ProjectOnPlane(velocity, motor.Up);
             Vector3 direction = Vector3.ClampMagnitude(Vector3.ProjectOnPlane(input.Move, motor.Up), 1f);
-            Vector3 target = direction * (input.Sprint ? locomotion.SprintSpeed : locomotion.WalkSpeed);
+            Vector3 target = direction * (lastGroundSpeed ?? input.Speed);
             float climb = GetClimbSpeed(direction.normalized, surfaceNormal);
 
             // The speed counts along the surface. After a jump off a slope this holds for the way up that slope,

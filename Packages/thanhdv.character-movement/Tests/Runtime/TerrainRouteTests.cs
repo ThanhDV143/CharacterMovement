@@ -198,7 +198,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
             for (int tick = 0; tick < 2f * rate; tick++)
             {
-                MovementResult result = simulation.Simulate(1f / rate, new() { Move = Vector3.right, Sprint = sprint });
+                MovementResult result = simulation.Simulate(1f / rate, new() { Move = Vector3.right, Speed = sprint ? 7f : 4f });
                 speed = Mathf.Min(speed + Acceleration / rate, sprint ? SprintSpeed : WalkSpeed);
                 expected += speed / rate;
                 passed += alongSlope ? result.ActualDisplacement.magnitude : result.ActualDisplacement.x;
@@ -343,7 +343,7 @@ namespace ThanhDV.CharacterMovement.Tests
             go.transform.position = new(-32f * Cell, -30f, -64f * Cell);
             go.AddComponent<TerrainCollider>().terrainData = data;
             Physics.SyncTransforms();
-            MovementInput input = new() { Move = Quaternion.Euler(0f, -heading, 0f) * Vector3.right, Sprint = true };
+            MovementInput input = new() { Move = Quaternion.Euler(0f, -heading, 0f) * Vector3.right, Speed = 7f };
 
             for (int start = 0; start < 5; start++)
             {

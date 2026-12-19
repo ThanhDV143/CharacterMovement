@@ -77,6 +77,105 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         [UnityTest]
+        public IEnumerator Jump_CalledShortlyBeforeLanding_Works([Values(1, 4, 5, 9)] int ticksBefore, [Values(0f, 0.1f)] float tolerance)
+        {
+            Rigidbody body = mover.GetComponent<Rigidbody>();
+            mover.JumpTolerance = tolerance;
+            yield return WaitTicks(3);
+            mover.Jump();
+            yield return WaitTicks(1);
+            Assert.IsTrue(mover.LastResult.Jumped);
+            int length = 0;
+
+            for (; !mover.IsGrounded; length++)
+            {
+                yield return WaitTicks(1);
+            }
+
+            mover.Jump();
+            yield return WaitTicks(length + 1 - ticksBefore);
+            Assert.IsFalse(mover.IsGrounded);
+            mover.Jump();
+            float highest = 0f;
+            int jumps = 0;
+
+            for (int i = 0; i < ticksBefore + length / 2 + 3; i++)
+            {
+                yield return WaitTicks(1);
+                jumps += mover.LastResult.Jumped ? 1 : 0;
+                highest = i > ticksBefore ? Mathf.Max(highest, body.position.y) : 0f;
+            }
+
+            bool isInTime = ticksBefore * Time.fixedDeltaTime <= tolerance + 1e-4f;
+            Assert.AreEqual(isInTime ? 1 : 0, jumps);
+            Assert.AreEqual(isInTime ? 1.2f : 0f, highest, 0.02f);
+        }
+
+        [UnityTest]
+        public IEnumerator Jump_CalledShortlyAfterTheGroundEnds_Works([Values(1, 4, 5, 9)] int ticksAfter, [Values(0f, 0.1f)] float tolerance)
+        {
+            Rigidbody body = mover.GetComponent<Rigidbody>();
+            mover.JumpTolerance = tolerance;
+            mover.Teleport(Origin + new Vector3(49f, 0.01f, 0f));
+            yield return WaitTicks(3);
+            mover.MoveInput = Vector3.right;
+
+            for (int i = 0; mover.IsGrounded && i < 100; i++)
+            {
+                yield return WaitTicks(1);
+            }
+
+            // The first tick that ends in the air has passed already. The call counts for the one after these.
+            yield return WaitTicks(ticksAfter - 1);
+            float from = body.position.y;
+            mover.Jump();
+            float highest = float.NegativeInfinity;
+            int jumps = 0;
+
+            for (int i = 0; i < 25; i++)
+            {
+                yield return WaitTicks(1);
+                jumps += mover.LastResult.Jumped ? 1 : 0;
+                highest = Mathf.Max(highest, body.position.y - from);
+                mover.Jump();
+            }
+
+            bool isInTime = ticksAfter * Time.fixedDeltaTime <= tolerance + 1e-4f;
+            Assert.AreEqual(isInTime ? 1 : 0, jumps, "and never twice");
+            Assert.AreEqual(isInTime ? 1.2f : 0f, Mathf.Max(0f, highest), 0.02f);
+        }
+
+        [UnityTest]
+        public IEnumerator Jump_WhenTheGroundEndsRightAfterTheFirstLanding_IsAnOrdinaryOne([Values(0f, 30f)] float slope, [Values] bool isDestroyed)
+        {
+            floor.transform.rotation = Quaternion.Euler(0f, 0f, slope);
+            mover.Teleport(Origin + Vector3.up * 1.5f);
+            mover.AddImpulse(Vector3.down * 60f);
+
+            for (int i = 0; !mover.IsGrounded && i < 10; i++)
+            {
+                yield return WaitTicks(1);
+            }
+
+            Assert.IsTrue(mover.IsGrounded);
+
+            if (isDestroyed)
+            {
+                Object.DestroyImmediate(floor);
+            }
+            else
+            {
+                floor.SetActive(false);
+            }
+
+            mover.Jump();
+            yield return WaitTicks(1);
+
+            Assert.IsTrue(mover.LastResult.Jumped);
+            Assert.AreEqual(6.728f, mover.Velocity.y, 0.01f);
+        }
+
+        [UnityTest]
         public IEnumerator Teleport_MovesPivot_AndStaysThere()
         {
             yield return WaitTicks(3);

@@ -31,8 +31,8 @@ namespace ThanhDV.CharacterMovement.Tests
         {
             for (int i = 0; i < ticks; i++)
             {
-                simulation.AddAcceleration(Wind.GetAcceleration(simulation.SelfVelocity, wind, Response, DeltaTime));
-                simulation.Simulate(DeltaTime, new MovementInput { Move = move });
+                simulation.AddAcceleration(GetWindAcceleration(simulation.SelfVelocity, wind, Response, DeltaTime));
+                simulation.Simulate(DeltaTime, new MovementInput { Move = move, Speed = 4f });
             }
         }
 
@@ -109,13 +109,6 @@ namespace ThanhDV.CharacterMovement.Tests
             simulation.Simulate(DeltaTime);
 
             Assert.AreEqual(speed - 4f * DeltaTime, simulation.SelfVelocity.x, 1e-3f);
-        }
-
-        [Test]
-        public void Wind_NeverSlowsFasterCharacter()
-        {
-            Assert.AreEqual(Vector3.zero, Wind.GetAcceleration(new(30f, 0f, 0f), new(20f, 0f, 0f), Response, DeltaTime));
-            Assert.AreEqual(Vector3.zero, Wind.GetAcceleration(new(30f, 0f, 0f), Vector3.zero, Response, DeltaTime));
         }
     }
 }

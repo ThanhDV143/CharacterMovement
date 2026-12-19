@@ -6,12 +6,6 @@ namespace ThanhDV.CharacterMovement
     [Serializable]
     public sealed class LocomotionSettings
     {
-        /// <summary>Along the ground, so a slope is climbed at the same speed, but covers less horizontal distance.</summary>
-        public float WalkSpeed = 4f;
-
-        /// <inheritdoc cref="WalkSpeed"/>
-        public float SprintSpeed = 7f;
-
         public float GroundAcceleration = 50f;
 
         /// <summary>Also how well a standing character resists being pushed, for example by wind.</summary>

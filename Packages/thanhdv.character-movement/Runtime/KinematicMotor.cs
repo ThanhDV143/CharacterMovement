@@ -1108,6 +1108,28 @@ namespace ThanhDV.CharacterMovement
             return met;
         }
 
+        /// <summary>
+        /// What banks that are too steep leave of a change of the velocity by steering in the air. Horizontal. Once touched, they
+        /// stop it like walls, or the character could climb there by steering.
+        /// </summary>
+        internal Vector3 StopAtBanks(Vector3 steering)
+        {
+            for (int i = 0; i < MaxSlideIterations; i++)
+            {
+                // Touched is what is in the skin: in the air a slow approach is not stopped before most of that is used up.
+                if (steering.magnitude <= SpeedTolerance
+                    || !FindContact(Position, steering.normalized, ContactMargin, out Contact contact, GrazingReach)
+                    || IsWalkable(contact.Normal) || Vector3.Dot(contact.Normal, Up) < -PlaneTolerance)
+                {
+                    return steering;
+                }
+
+                steering = Vector3.ProjectOnPlane(steering, Vector3.ProjectOnPlane(contact.Normal, Up));
+            }
+
+            return Vector3.zero;
+        }
+
         private bool IsSteepBank(Vector3 normal)
         {
             return !IsWalkable(normal) && Vector3.Dot(normal, Up) > PlaneTolerance;

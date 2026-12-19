@@ -8,6 +8,8 @@ public sealed class DemoPlayer : MonoBehaviour
     [SerializeField] private Transform cameraTransform;
     [SerializeField] private float cameraDistance = 7f;
     [SerializeField] private float lookSpeed = 2f;
+    [SerializeField] private float walkSpeed = 4f;
+    [SerializeField] private float sprintSpeed = 7f;
     [SerializeField] private float dashSpeed = 18f;
     [SerializeField] private float dashDuration = 0.2f;
 
@@ -32,7 +34,7 @@ public sealed class DemoPlayer : MonoBehaviour
         Vector3 input = new(Input.GetAxisRaw("Horizontal"), 0f, Input.GetAxisRaw("Vertical"));
         Vector3 move = Quaternion.Euler(0f, yaw, 0f) * Vector3.ClampMagnitude(input, 1f);
         mover.MoveInput = move;
-        mover.SprintInput = Input.GetKey(KeyCode.LeftShift);
+        mover.MoveSpeed = Input.GetKey(KeyCode.LeftShift) ? sprintSpeed : walkSpeed;
 
         if (Input.GetKeyDown(KeyCode.Space))
         {
@@ -65,7 +67,7 @@ public sealed class DemoPlayer : MonoBehaviour
 
     private void OnGUI()
     {
-        GUILayout.Label($"speed {mover.Velocity.magnitude:F1} m/s   grounded {mover.IsGrounded}   phase {mover.ActivePhase != null}");
+        GUILayout.Label($"speed {mover.Velocity.magnitude:F1} m/s   grounded {mover.IsGrounded}   phase {mover.ActivePhase != null}   crushed {mover.LastResult.Crushed}");
         GUILayout.Label("WASD move, Shift sprint, Space jump, E dash, R respawn");
     }
 }
