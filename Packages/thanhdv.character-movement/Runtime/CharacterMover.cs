@@ -16,6 +16,7 @@ namespace ThanhDV.CharacterMovement
     {
         private const float MinShift = 1e-5f;
         private const float MaxMissedShift = 2e-4f;
+        private const float MaxMissedCarry = 1e-3f;
         private const float TimeTolerance = 1e-4f;
 
         /// <summary>Cosine. Who steers farther away from where it wanted to go may turn back.</summary>
@@ -247,6 +248,11 @@ namespace ThanhDV.CharacterMovement
             jumpTimeLeft = result.Jumped ? 0f : jumpTimeLeft - Time.fixedDeltaTime;
             airTime = result.Jumped ? float.PositiveInfinity : airTime;
             Contact.Begin(start, simulation.Position, simulation.SelfVelocity * Time.fixedDeltaTime, motor.Up, carry == null && !motor.HasLostPlace);
+
+            // Who is held back by something does not go along with the others on it.
+            bool isHeldBack = Vector3.ProjectOnPlane(motor.WayOfCarry - carried, motor.Up).magnitude > MaxMissedCarry;
+            Contact.Carrier = carry == null || isHeldBack ? null : platform.Frame;
+            Contact.WayOfCarrier = isHeldBack ? motor.WayOfCarry : carried;
 
             if (simulation.IsPhaseDriving)
             {

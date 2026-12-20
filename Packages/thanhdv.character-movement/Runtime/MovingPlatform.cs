@@ -46,6 +46,9 @@ namespace ThanhDV.CharacterMovement
         /// <summary>The lowest platform that it moves as one with in this tick, or itself.</summary>
         private MovingPlatform frame;
 
+        /// <inheritdoc cref="frame"/>
+        internal MovingPlatform Frame => frame;
+
         /// <summary>The platform follows this object. Goes before <see cref="MoveTo"/>. For a lasting teleport, move the source as well.</summary>
         public Transform Source
         {

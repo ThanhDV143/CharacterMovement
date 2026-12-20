@@ -79,6 +79,12 @@ namespace ThanhDV.CharacterMovement
             public Vector3 Normal;
             public float Room;
 
+            /// <summary>
+            /// How much farther a platform takes A than B when it carries both. It keeps them as far apart as they are, so this counts as
+            /// done before they move. Otherwise one that turns seems to bring them closer, because the way of each is taken as straight.
+            /// </summary>
+            public Vector3 Carry;
+
             public bool IsOver => A.Contact.IsGone || B.Contact.IsGone;
             public bool IsInTheWay => IsMet && !IsOver && RuleOfA != CharacterContact.Pass && RuleOfB != CharacterContact.Pass;
         }
@@ -145,6 +151,12 @@ namespace ThanhDV.CharacterMovement
             /// <summary>What has moved it apart from its own walk, before it met anyone.</summary>
             private Vector3 carried;
 
+            /// <summary>The platform that it goes along with in this tick, or null. The same for all platforms that move as one.</summary>
+            public MovingPlatform Carrier;
+
+            /// <summary>How far that takes it in this tick.</summary>
+            public Vector3 WayOfCarrier;
+
             private Vector3 walk;
             private Vector3 up;
 
@@ -192,7 +204,8 @@ namespace ThanhDV.CharacterMovement
             /// It walks so much less into the other one. A phase leaves it no speed there, as at a wall, also when that one goes away:
             /// what is less here is only the way that is too much, and how the other one goes on is not known yet.
             /// </summary>
-            public void StepBack(Vector3 normal, float by)
+            /// <param name="back">The way back for each unit along the normal. See <see cref="TryGetWayBack"/>.</param>
+            public void StepBack(Vector3 normal, Vector3 back, float by)
             {
                 if (HasPhase && by > 0f)
                 {
@@ -204,7 +217,7 @@ namespace ThanhDV.CharacterMovement
                     AddStop(away);
                 }
 
-                SelfMove += normal * by;
+                SelfMove += back * by;
             }
 
             private void AddStop(Vector3 normal)
@@ -358,6 +371,54 @@ namespace ThanhDV.CharacterMovement
                 }
 
                 return false;
+            }
+
+            /// <summary>What the walls that it is at take of its walk is not a walk into anyone else.</summary>
+            public void StopWalkAtWalls()
+            {
+                SelfMove = GetWayAlongWalls(SelfMove);
+            }
+
+            /// <summary>The way along the walls that it is at that takes it one further along the normal.</summary>
+            /// <returns>False when that leads nowhere, because the wall is right behind or there is another one in a corner. Then it is the normal.</returns>
+            public bool TryGetWayBack(Vector3 normal, out Vector3 way)
+            {
+                way = GetWayAlongWalls(normal);
+                float gain = Vector3.Dot(way, normal);
+
+                if (gain < MinOpposition * MinOpposition || IsAtWall(way, Tolerance))
+                {
+                    way = normal;
+                    return false;
+                }
+
+                way /= gain;
+                return true;
+            }
+
+            /// <summary>How much of its walk it can take back on that way, as seen along the normal. What it walks away from a wall is no part of it.</summary>
+            public float GetWalkAgainst(Vector3 wayBack)
+            {
+                return Mathf.Max(0f, -Vector3.Dot(SelfMove, wayBack) / wayBack.sqrMagnitude);
+            }
+
+            /// <summary>How far something else than its walk and its platform has taken it against the normal.</summary>
+            public float GetDrivenAgainst(Vector3 normal)
+            {
+                return Mathf.Max(0f, -Vector3.Dot(Way - walk - WayOfCarrier, normal));
+            }
+
+            private Vector3 GetWayAlongWalls(Vector3 way)
+            {
+                for (int i = 0; i < wallCount; i++)
+                {
+                    if (walls[i].GetDistanceToPoint(Way) < Tolerance)
+                    {
+                        way += walls[i].normal * Mathf.Max(0f, -Vector3.Dot(way, walls[i].normal));
+                    }
+                }
+
+                return way;
             }
 
             /// <summary>Who has a wall right behind is as good as a wall itself for the next one. So a wall can push a long row.</summary>
@@ -668,7 +729,9 @@ namespace ThanhDV.CharacterMovement
                     if (apart.sqrMagnitude < reach * reach + reachAlong * reachAlong && IsNear(a, b, apart, reach, reachAlong)
                         && !met[i * movers.Count + k] && a.IsInSameWorld(b))
                     {
-                        Pairs.Add(new Pair { A = a, B = b, Distance = distance, Spine = GetSpine(a.Motor, b.Motor), Checked = -1 });
+                        bool goAlong = a.Contact.Carrier is not null && ReferenceEquals(a.Contact.Carrier, b.Contact.Carrier);
+                        Vector3 carry = goAlong ? a.Contact.WayOfCarrier - b.Contact.WayOfCarrier : Vector3.zero;
+                        Pairs.Add(new Pair { A = a, B = b, Distance = distance, Spine = GetSpine(a.Motor, b.Motor), Checked = -1, Carry = carry });
                     }
                 }
             }
@@ -698,7 +761,7 @@ namespace ThanhDV.CharacterMovement
 
                 if (!pair.IsMet)
                 {
-                    float way = (pair.A.Contact.Way - pair.B.Contact.Way).magnitude;
+                    float way = GetWay(pair).magnitude;
                     pair.Touch = way < TouchStep ? 0 : (int)((TryTouch(pair, out float share, out _, out _) ? share * way : way) / TouchStep);
                     Pairs[i] = pair;
                 }
@@ -757,6 +820,15 @@ namespace ThanhDV.CharacterMovement
             return isAnyMoved;
         }
 
+        /// <summary>Whether what is missing besides their walks was missing already when the tick began, as nothing else has brought them closer.</summary>
+        private static bool IsFromBefore(in Pair pair)
+        {
+            Body a = pair.A.Contact;
+            Body b = pair.B.Contact;
+            float carried = Mathf.Max(0f, Vector3.Dot(b.WayOfCarrier - a.WayOfCarrier + pair.Carry, pair.Normal));
+            return pair.Room < Gap && carried + a.GetDrivenAgainst(pair.Normal) + b.GetDrivenAgainst(-pair.Normal) < Tolerance;
+        }
+
         private static bool IsTouching(in Pair pair, float limit)
         {
             return pair.IsInTheWay && GetMissing(pair) > -limit;
@@ -764,7 +836,13 @@ namespace ThanhDV.CharacterMovement
 
         private static float GetMissing(in Pair pair)
         {
-            return pair.Room - Vector3.Dot(pair.A.Contact.Way - pair.B.Contact.Way, pair.Normal);
+            return pair.Room - Vector3.Dot(GetWay(pair), pair.Normal);
+        }
+
+        /// <summary>How much more A moves than B, besides what a platform does that carries both.</summary>
+        private static Vector3 GetWay(in Pair pair)
+        {
+            return pair.A.Contact.Way - pair.B.Contact.Way - pair.Carry;
         }
 
         /// <summary>From where the two first touch, if they do, they may only go along each other.</summary>
@@ -775,7 +853,7 @@ namespace ThanhDV.CharacterMovement
                 return;
             }
 
-            float approach = Vector3.Dot(pair.B.Contact.Way - pair.A.Contact.Way, pair.Normal);
+            float approach = -Vector3.Dot(GetWay(pair), pair.Normal);
             pair.Room = share == 0f ? Mathf.Min(-free, SeparationSpeed * deltaTime) : -share * approach;
 
             if (GetMissing(pair) <= Tolerance)
@@ -802,16 +880,14 @@ namespace ThanhDV.CharacterMovement
         /// <param name="free">How far they are from each other there. Less than zero when they start in each other.</param>
         private static bool TryTouch(in Pair pair, out float share, out Vector3 normal, out float free)
         {
-            Body a = pair.A.Contact;
-            Body b = pair.B.Contact;
-            Vector3 way = a.Way - b.Way;
+            Vector3 way = GetWay(pair);
             share = free = 0f;
             normal = Vector3.zero;
 
             // The distance to something convex is a convex function of the share, so this never gets past the first touch.
             for (int i = 0; i < MaxApproaches; i++)
             {
-                Vector3 offset = GetOffset(pair, way * share);
+                Vector3 offset = GetOffset(pair, pair.Carry + way * share);
                 float distance = offset.magnitude;
                 normal = distance > Tolerance ? offset / distance : Spines.GetSideways(pair.A.Motor.Up, pair.B.Motor.Up);
                 free = distance - pair.Distance;
@@ -885,8 +961,27 @@ namespace ThanhDV.CharacterMovement
             Body a = pair.A.Contact;
             Body b = pair.B.Contact;
             float missing = GetMissing(pair);
-            float walkOfA = Mathf.Max(0f, -Vector3.Dot(a.SelfMove, pair.Normal));
-            float walkOfB = Mathf.Max(0f, Vector3.Dot(b.SelfMove, pair.Normal));
+            bool isAtWallA = a.IsAtWall(pair.Normal);
+            bool isAtWallB = b.IsAtWall(-pair.Normal);
+            Vector3 backA = pair.Normal;
+            Vector3 backB = -pair.Normal;
+
+            // Who is at a wall can still go back along it.
+            bool canGiveBackA = isAtWallA && pair.RuleOfA == CharacterContact.Block && a.TryGetWayBack(pair.Normal, out backA);
+            bool canGiveBackB = isAtWallB && pair.RuleOfB == CharacterContact.Block && b.TryGetWayBack(-pair.Normal, out backB);
+
+            if (canGiveBackA)
+            {
+                a.StopWalkAtWalls();
+            }
+
+            if (canGiveBackB)
+            {
+                b.StopWalkAtWalls();
+            }
+
+            float walkOfA = canGiveBackA ? a.GetWalkAgainst(backA) : Mathf.Max(0f, -Vector3.Dot(a.SelfMove, pair.Normal));
+            float walkOfB = canGiveBackB ? b.GetWalkAgainst(backB) : Mathf.Max(0f, Vector3.Dot(b.SelfMove, pair.Normal));
             float scale = walkOfA + walkOfB > missing ? missing / (walkOfA + walkOfB) : 1f;
             walkOfA *= scale;
             walkOfB *= scale;
@@ -896,8 +991,17 @@ namespace ThanhDV.CharacterMovement
             float movedB = Mathf.Max(0f, Vector3.Dot(b.Way, pair.Normal) - walkOfB);
             float restOfA = movedA + movedB > 0f ? rest * movedA / (movedA + movedB) : 0.5f * rest;
 
-            bool isHeldA = a.IsAtWall(pair.Normal) || a.IsFarEnough(pair.Normal);
-            bool isHeldB = b.IsAtWall(-pair.Normal) || b.IsFarEnough(-pair.Normal);
+            // They were a little too close when the tick began. That is up to the one that walks. Otherwise it would move the other
+            // one bit by bit.
+            bool isLeft = a.DoesWalk != b.DoesWalk && IsFromBefore(pair);
+            bool isUpToA = isLeft && a.DoesWalk && pair.RuleOfA == CharacterContact.Block;
+            bool isUpToB = isLeft && b.DoesWalk && pair.RuleOfB == CharacterContact.Block;
+            restOfA = isUpToA ? rest : isUpToB ? 0f : restOfA;
+
+            float alongA = canGiveBackA ? isUpToA ? walkOfA + rest : walkOfA : 0f;
+            float alongB = canGiveBackB ? isUpToB ? walkOfB + rest : walkOfB : 0f;
+            bool isHeldA = isAtWallA || a.IsFarEnough(pair.Normal);
+            bool isHeldB = isAtWallB || b.IsFarEnough(-pair.Normal);
             float shareOfA = walkOfA + restOfA;
             float shareOfB = missing - shareOfA;
 
@@ -927,27 +1031,30 @@ namespace ThanhDV.CharacterMovement
 
             if (isHeldA != isHeldB)
             {
-                backOfA = isHeldA ? 0f : missing;
+                backOfA = isHeldA ? alongA : missing - alongB;
             }
 
             float backOfB = missing - backOfA;
-            a.Move(pair.Normal * backOfA + asideOfA);
-            b.Move(-pair.Normal * backOfB + asideOfB);
+            alongA = Mathf.Min(alongA, backOfA);
+            alongB = Mathf.Min(alongB, backOfB);
+            a.Move(backA * alongA + pair.Normal * (backOfA - alongA) + asideOfA);
+            b.Move(backB * alongB - pair.Normal * (backOfB - alongB) + asideOfB);
 
-            if (isHeldA && !isHeldB && areOthersWalls && a.IsLikeAWall(pair.Normal))
+            // Not where that one has gone back along the wall instead.
+            if (isHeldA && !isHeldB && areOthersWalls && a.IsLikeAWall(pair.Normal) && (!canGiveBackA || backOfB > Tolerance))
             {
                 b.AddWall(-pair.Normal, true);
             }
 
-            if (isHeldB && !isHeldA && areOthersWalls && b.IsLikeAWall(-pair.Normal))
+            if (isHeldB && !isHeldA && areOthersWalls && b.IsLikeAWall(-pair.Normal) && (!canGiveBackB || backOfA > Tolerance))
             {
                 a.AddWall(pair.Normal, true);
             }
 
             walkOfA = Mathf.Min(walkOfA, backOfA);
             walkOfB = Mathf.Min(walkOfB, backOfB);
-            a.StepBack(pair.Normal, walkOfA);
-            b.StepBack(-pair.Normal, walkOfB);
+            a.StepBack(pair.Normal, backA, walkOfA);
+            b.StepBack(-pair.Normal, backB, walkOfB);
 
             // Who pushes is not in the way of the other one: it steps back as soon as that one cannot go on.
             if (backOfB <= 0f && pushedA <= 0f)

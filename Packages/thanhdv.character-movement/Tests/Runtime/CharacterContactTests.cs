@@ -255,6 +255,407 @@ namespace ThanhDV.CharacterMovement.Tests
             TestAssert.AreEqual(Vector3.forward * 0.1f, Vector3.ProjectOnPlane(GetPlace(movers[1]), Vector3.up), "idle one", 1e-3f);
         }
 
+        /// <summary>Whoever comes along the wall needs 0.8 m to get through. What it cannot step back into the wall it steps back along it.</summary>
+        [UnityTest]
+        public IEnumerator Idle_IsNotMoved_ByWhoeverDoesNotFitBetweenItAndAWall([Values(2f, 4f, 7f, 18f)] float speed, [Values(0.1f, 0.57f, 0.79f)] float gap,
+            [Values(0f, 37f, 70f)] float angle)
+        {
+            for (int order = 0; order < 2; order++)
+            {
+                CreateFloor();
+                CreateBox(new(Radius + KinematicMotor.Skin + 0.5f, 1f, 0f), new(1f, 3f, 40f));
+                Vector3 place = new(KinematicMotor.Skin - gap, 0f, 2f);
+                CharacterMover[] movers = CreateMovers(order == 1, Vector3.zero, place);
+                Watched watched = new();
+                float moved = 0f;
+                yield return Run(movers, 180, tick => Walk(movers[0], Quaternion.Euler(0f, angle, 0f) * Vector3.forward, speed), watched, 30,
+                    () => moved = Mathf.Max(moved, Vector3.ProjectOnPlane(GetPlace(movers[1]) - place, Vector3.up).magnitude));
+                AssertClean(watched);
+                Assert.Less(moved, 1e-4f, "idle one");
+                Assert.Less(GetPlace(movers[0]).z, place.z, "does not get through");
+                Assert.AreEqual(2f * Radius, (GetPlace(movers[0]) - place).magnitude, 0.01f, "they touch");
+                Assert.Less(watched.LateStep, 1e-3f, "jitter");
+                AssertSameEnds(movers);
+                DestroyAll();
+            }
+        }
+
+        /// <summary>The wall stands on the platform. A third one that nobody touches shows where the idle one should be.</summary>
+        [UnityTest]
+        public IEnumerator Idle_IsNotMoved_ByWhoeverDoesNotFitBetweenItAndAWall_OnAPlatform([Values(0.1f, 0.57f, 0.79f)] float gap, [Values(0f, 37f)] float angle,
+            [Values("ahead", "back", "aside", "turn", "turn fast", "turn on two", "ahead on two")] string way)
+        {
+            MovingPlatform platform = CreateBox(new(0f, -0.5f, 0f), new(20f, 1f, 20f)).AddComponent<MovingPlatform>();
+
+            MovingPlatform other = null;
+
+            if (way.EndsWith("on two"))
+            {
+                // The idle one stands on another platform. The one that turns is mounted on the first one, the other one only goes the same way.
+                platform.GetComponent<BoxCollider>().center = Vector3.back * 9.08f;
+                other = CreateBox(new(0f, -0.5f, 10.92f), new(20f, 1f, 20f)).AddComponent<MovingPlatform>();
+
+                if (way.StartsWith("turn"))
+                {
+                    other.transform.SetParent(platform.transform);
+                }
+            }
+
+            CreateBox(new(Radius + KinematicMotor.Skin + 0.5f, 1f, 0f), new(1f, 3f, 18f)).transform.SetParent(platform.transform);
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(KinematicMotor.Skin - gap, 0f, 1f), new(KinematicMotor.Skin - gap - 3f, 0f, 1f));
+            Watched watched = new();
+            float moved = 0f;
+            Quaternion turn = Quaternion.identity;
+            yield return Run(movers, 120, tick =>
+            {
+                float time = tick * Time.fixedDeltaTime;
+                Vector3 to = way switch { "ahead" or "ahead on two" => Vector3.forward, "back" => Vector3.back, "aside" => Vector3.right, _ => Vector3.zero };
+                Walk(movers[0], turn * Quaternion.Euler(0f, angle, 0f) * Vector3.forward, 4f);
+                turn = Quaternion.Euler(0f, way == "turn fast" ? 240f * time : way.StartsWith("turn") ? 60f * time : 0f, 0f);
+                platform.MoveTo(Origin + new Vector3(0f, -0.5f, 0f) + to * (3f * time), turn);
+
+                if (way == "ahead on two")
+                {
+                    other.MoveTo(Origin + new Vector3(0f, -0.5f, 10.92f) + to * (3f * time), turn);
+                }
+            }, watched, 30, () => moved = Mathf.Max(moved, (Quaternion.Inverse(turn) * (GetPlace(movers[1]) - GetPlace(movers[2])) - Vector3.right * 3f).magnitude));
+            AssertClean(watched);
+            Assert.Less(moved, 1e-3f, "idle one");
+            Assert.Less((GetPlace(movers[0]) - GetPlace(movers[1])).magnitude, 2f * Radius + 0.01f, "they touch");
+        }
+
+        /// <summary>The turn brings nobody closer. So it must not move either of them on the platform, least of all along the wall.</summary>
+        [UnityTest]
+        public IEnumerator Walker_IsNotThrown_ByAPlatformThatTurnsBothBesideAWall([Values(1.5f, 6.3f, 11.1f)] float angle, [Values(0f, 60f, 240f, -240f)] float turnSpeed,
+            [Values(0.05f, -0.05f, 1f)] float speed)
+        {
+            Vector3 place = Quaternion.Euler(0f, -angle, 0f) * Vector3.right * 0.801f;
+            MovingPlatform platform = CreateBox(new(0f, -0.5f, 0f), new(20f, 1f, 20f)).AddComponent<MovingPlatform>();
+            CreateBox(new(place.x + Radius + KinematicMotor.Skin + 0.5f, 1f, 0f), new(1f, 3f, 18f)).transform.SetParent(platform.transform);
+            CharacterMover[] movers = CreateMovers(false, place, Vector3.zero);
+            Quaternion turn = Quaternion.identity;
+            Vector3 last = place;
+            float step = 0f;
+            float moved = 0f;
+            yield return Run(movers, 60, tick =>
+            {
+                Walk(movers[0], turn * Vector3.forward * Mathf.Sign(speed), Mathf.Abs(speed));
+                turn = Quaternion.Euler(0f, turnSpeed * tick * Time.fixedDeltaTime, 0f);
+                platform.MoveTo(Origin + new Vector3(0f, -0.5f, 0f), turn);
+            }, new Watched(), 30, () =>
+            {
+                Vector3 now = Quaternion.Inverse(turn) * GetPlace(movers[0]);
+                step = Mathf.Max(step, Vector3.ProjectOnPlane(now - last, Vector3.up).magnitude);
+                last = now;
+                moved = Mathf.Max(moved, Vector3.ProjectOnPlane(GetPlace(movers[1]), Vector3.up).magnitude);
+            });
+            TestContext.WriteLine($"step of the walker {step * 1000f:F2} mm, idle one {moved * 1000f:F2} mm");
+
+            // Towards the other one up to half a millimetre may be left for later, and back along the wall that is up to ten times as far.
+            float limit = speed < 0f ? 5e-3f : 1e-3f;
+            Assert.Less(step, Mathf.Abs(speed) * Time.fixedDeltaTime + limit, "step of the walker on the platform");
+            Assert.Less(moved, limit, "idle one");
+        }
+
+        /// <summary>The platform turns and goes ahead, but a wall that stands still holds one of the two. They do not meet.</summary>
+        [UnityTest]
+        public IEnumerator Nobody_IsMoved_WhenAWallHoldsOneOfThemOnAPlatformThatTurns([Values(-0.033542f, 0.002f)] float ahead, [Values(60f, 240f)] float turnSpeed)
+        {
+            Vector3 place = new(Mathf.Sqrt(0.80102f * 0.80102f - ahead * ahead), 0f, ahead);
+            CreateBox(new(place.x, 1f, place.z + Radius + KinematicMotor.Skin + 0.5f), new(0.2f, 1.8f, 1f));
+            CharacterMover[] movers = CreateMovers(false, place, Vector3.zero);
+            Vector3[] ways = new Vector3[2];
+            yield return RunTurn(movers, new(0f, 0f, 0.1f), -turnSpeed, null, ways);
+            TestAssert.AreEqual(Vector3.zero, ways[0], "the one at the wall", 1e-3f);
+            TestAssert.AreEqual(Vector3.forward * 0.1f, ways[1], "the other one", 1e-3f);
+        }
+
+        /// <summary>Walls hold them back on a platform that goes ahead, so each goes its own way. It only clips the other one within the tick.</summary>
+        [UnityTest]
+        public IEnumerator HeldBack_DoesNotPassThroughAnother_WhoDoesNotGoAlongEither([Values] bool isOtherOnThePlatform, [Values] bool isReversed)
+        {
+            Vector3 place = new(-0.79925f, 0f, 0.07f);
+            float wayOfOther = isOtherOnThePlatform ? 0.01f : 0f;
+            float toWall = Radius + KinematicMotor.Skin + 0.5f;
+            CreateBox(new(0.25f, 1.1f, 0.14f + wayOfOther + toWall), new(0.7f, 1.8f, 1f));
+
+            if (isOtherOnThePlatform)
+            {
+                CreateBox(new(-0.95f, 1.1f, place.z + wayOfOther + toWall), new(1f, 1.8f, 1f));
+            }
+            else
+            {
+                place.y = 0.05f;
+                CreateBox(new(-1.225f, -0.05f, 0f), new(1.55f, 0.2f, 10f));
+            }
+
+            CharacterMover[] movers = CreateMovers(isReversed, Vector3.zero, place);
+            int asked = 0;
+            movers[0].ContactRule = _ =>
+            {
+                asked++;
+                return CharacterContact.Block;
+            };
+            Vector3[] ways = new Vector3[2];
+            yield return RunTurn(movers, new(0f, 0f, 0.2f), 0f, null, ways);
+            Assert.AreEqual(1, asked, "contacts");
+            Assert.Less(GetOverlap(movers[0], movers[1]), 1e-3f);
+            TestAssert.AreEqual(Vector3.forward * wayOfOther, ways[1], "the other one", 1e-3f);
+        }
+
+        /// <summary>Seen from the platform its way is bent, and that is taken as straight. It may only cost it as much as the bend, and never the other one.</summary>
+        [UnityTest]
+        public IEnumerator Idle_IsNotMoved_ByWhoeverWalksAgainstTheTurn([Values(60f, 240f)] float turnSpeed)
+        {
+            Vector3 place = Vector3.right * 0.801f;
+            CharacterMover[] movers = CreateMovers(false, place, Vector3.zero);
+            Vector3[] ways = new Vector3[2];
+            Vector3 against = place - Quaternion.Euler(0f, -turnSpeed * Time.fixedDeltaTime, 0f) * place;
+            yield return RunTurn(movers, Vector3.zero, -turnSpeed,
+                () => movers[0].BeginPhase(TestPhase.Endless(against.normalized, against.magnitude / Time.fixedDeltaTime, GravityMode.Apply, false)), ways);
+            float bend = 0.801f * (1f - Mathf.Cos(turnSpeed * Time.fixedDeltaTime * Mathf.Deg2Rad));
+            TestAssert.AreEqual(Vector3.zero, ways[0], "the one that walks", bend + 1e-3f);
+            TestAssert.AreEqual(Vector3.zero, ways[1], "idle one", 1e-3f);
+        }
+
+        /// <summary>It only clips the other one within the tick, and is past it at the end.</summary>
+        [UnityTest]
+        public IEnumerator Phase_EndsOnContact_WhenItClipsAnotherOnAPlatformThatTurns()
+        {
+            CharacterMover[] movers = CreateMovers(false, new(0.802f, 0f, -0.15f), Vector3.zero);
+            int asked = 0;
+            movers[0].ContactRule = _ =>
+            {
+                asked++;
+                return CharacterContact.Block;
+            };
+            Vector3 way = new(0.016f, 0f, 0.36f);
+            yield return RunTurn(movers, Vector3.zero, 240f,
+                () => Assert.IsTrue(movers[0].TryBeginPhase(new VelocityPhase(way.normalized, way.magnitude / Time.fixedDeltaTime, 1f, float.PositiveInfinity, endOnContact: true), 0, out _)), new Vector3[2]);
+            Assert.AreEqual(1, asked, "contacts");
+            Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+        }
+
+        /// <summary>Lets the ground under them turn about the origin for one tick, and go ahead as well.</summary>
+        private IEnumerator RunTurn(CharacterMover[] movers, Vector3 ahead, float turnSpeed, Action begin, Vector3[] ways)
+        {
+            MovingPlatform platform = CreateBox(new(0f, -0.5f, 0f), new(20f, 1f, 20f)).AddComponent<MovingPlatform>();
+            Vector3[] starts = null;
+            yield return Run(movers, 6, tick =>
+            {
+                if (tick == 5)
+                {
+                    starts = Array.ConvertAll(movers, GetPlace);
+                    platform.MoveTo(Origin + new Vector3(0f, -0.5f, 0f) + ahead, Quaternion.Euler(0f, turnSpeed * Time.fixedDeltaTime, 0f));
+                    begin?.Invoke();
+                }
+                else if (tick == 6)
+                {
+                    for (int i = 0; i < movers.Length; i++)
+                    {
+                        ways[i] = GetPlace(movers[i]) - starts[i];
+                    }
+                }
+            }, new Watched());
+            TestContext.WriteLine($"ways {ways[0]:F5} {ways[1]:F5}");
+        }
+
+        /// <summary>Each gives back what brings it closer, the one its walk and the other one what the platform does. However slowly.</summary>
+        [UnityTest]
+        public IEnumerator SlowWalker_IsNotMovedBack_ByAnIdleOneThatIsCarried([Values(0.01f, 0.02f)] float speedOfPlatform)
+        {
+            for (int order = 0; order < 2; order++)
+            {
+                CreateBox(new(0f, -0.5f, -4.6f), new(10f, 1f, 10f));
+                MovingPlatform platform = CreateBox(new(0f, -0.5f, 5.45f), new(10f, 1f, 10f)).AddComponent<MovingPlatform>();
+                CharacterMover[] movers = CreateMovers(order == 1, Vector3.zero, Vector3.forward * 0.801f);
+                float start = 0f;
+                float back = 0f;
+                yield return Run(movers, 100, tick =>
+                {
+                    start = tick == 1 ? GetPlace(movers[0]).z : start;
+                    platform.MoveTo(Origin + new Vector3(0f, -0.5f, 5.45f - speedOfPlatform * tick * Time.fixedDeltaTime), Quaternion.identity);
+                    Walk(movers[0], Vector3.forward, 0.01f);
+                }, new Watched(), 30, () => back = Mathf.Max(back, start - GetPlace(movers[0]).z));
+                Assert.Less(back, 1e-3f);
+                AssertSameEnds(movers);
+                DestroyAll();
+            }
+        }
+
+        /// <summary>Whoever pushes the one between them takes back its push, however slow. The one that walks is not moved back for it.</summary>
+        [UnityTest]
+        public IEnumerator SlowWalker_IsNotMovedBack_ByAPushOnAnIdleOneBetween([Values] bool isOnAPlatform, [Values(0.02f, 0.0375f)] float speedOfPush)
+        {
+            for (int order = 0; order < 2; order++)
+            {
+                GameObject floor = CreateBox(new(0f, -0.5f, 0f), new(20f, 1f, 20f));
+
+                if (isOnAPlatform)
+                {
+                    floor.AddComponent<MovingPlatform>();
+                }
+
+                CharacterMover[] movers = CreateMovers(order == 1, Vector3.zero, Vector3.forward * 0.801f, Vector3.forward * 1.602f);
+                movers[0].ContactRule = _ => CharacterContact.Push;
+                float start = 0f;
+                float back = 0f;
+                yield return Run(movers, 100, tick =>
+                {
+                    start = tick == 1 ? GetPlace(movers[2]).z : start;
+                    Walk(movers[0], Vector3.forward, speedOfPush);
+                    Walk(movers[2], Vector3.back, 0.01f);
+                }, new Watched(), 30, () => back = Mathf.Max(back, GetPlace(movers[2]).z - start));
+                TestContext.WriteLine($"back {back * 1000f:F2} mm");
+                Assert.Less(back, 1e-3f);
+                AssertSameEnds(movers);
+                DestroyAll();
+            }
+        }
+
+        /// <summary>The phase drives away from the other one, only what it has kept of its velocity leads there.</summary>
+        [UnityTest]
+        public IEnumerator Phase_GoesOn_WhenOnlyItsWayToTheSideMeetsAnotherAtAWall([Values] bool isAnotherThere)
+        {
+            CreateFloor();
+            CreateBox(new(Radius + KinematicMotor.Skin + 0.5f, 1f, 0f), new(1f, 3f, 40f));
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(isAnotherThere ? -0.4806f : -5f, 0f, 0.7208f));
+            int id = 0;
+            Vector3 place = Vector3.zero;
+            yield return Run(movers, 4, tick =>
+            {
+                if (tick == 2)
+                {
+                    place = GetPlace(movers[0]);
+                    movers[0].AddImpulse(new Vector3(-0.5f, 0f, 0.8660254f) * 6.928f);
+                    Assert.IsTrue(movers[0].TryBeginPhase(new VelocityPhase(new(0.8660254f, 0f, 0.5f), 4f, 1f, float.PositiveInfinity, endOnContact: true), 0, out id));
+                }
+                else if (tick == 3)
+                {
+                    TestContext.WriteLine($"went {GetPlace(movers[0]) - place:F4}, velocity {movers[0].Velocity:F3}, {movers[0].LastPhaseEnd.Reason}");
+                    Assert.AreEqual(id, movers[0].ActivePhaseId);
+                }
+            }, new Watched());
+        }
+
+        /// <summary>The wall drives it on faster than it walks, and into somebody who stands a little aside. It must not shoot off along the wall.</summary>
+        [UnityTest]
+        public IEnumerator Walker_IsNotThrown_ByAWallThatPushesItIntoAnother([Values] bool isAnotherBetween, [Values(0.155f, 0.4f, 0.7f)] float aside)
+        {
+            for (int order = 0; order < 2; order++)
+            {
+                CreateFloor();
+                MovingPlatform wall = CreateBox(new(1f, 1.5f, 0f), new(1f, 3f, 40f)).AddComponent<MovingPlatform>();
+                Vector3 place = isAnotherBetween ? Vector3.left * 0.81f : Vector3.zero;
+                Vector3 other = place + new Vector3(-Mathf.Sqrt(0.82f * 0.82f - aside * aside), 0f, aside);
+                CharacterMover[] movers = CreateMovers(order == 1, place, other, isAnotherBetween ? Vector3.zero : Vector3.forward * 10f);
+                Watched watched = new();
+                float fastest = 0f;
+                yield return Run(movers, 60, tick =>
+                {
+                    wall.MoveTo(Origin + new Vector3(1f - 6f * tick * Time.fixedDeltaTime, 1.5f, 0f), Quaternion.identity);
+                    Walk(movers[0], Vector3.left, 4f);
+                }, watched, 30, () => fastest = Mathf.Max(fastest, movers[0].Velocity.magnitude));
+                AssertClean(watched);
+                Assert.Less(watched.Step, 1.5f * 6f * Time.fixedDeltaTime, "thrown");
+                Assert.Less(fastest, 4.01f, "its own velocity");
+                AssertSameEnds(movers);
+                DestroyAll();
+            }
+        }
+
+        /// <summary>Three beside a wall, each a little further on. Only the last one walks slower than the first, and the one in front stands still.</summary>
+        [UnityTest]
+        public IEnumerator Idle_IsNotMoved_ByARowBesideAWall()
+        {
+            for (int order = 0; order < 2; order++)
+            {
+                CreateFloor();
+                CreateBox(new(Radius + KinematicMotor.Skin + 0.5f, 1f, 0f), new(1f, 3f, 40f));
+                Vector3 place = new(-1.57f, 0f, 0.6f);
+                CharacterMover[] movers = CreateMovers(order == 1, Vector3.zero, new(-0.785f, 0f, 0.3f), place);
+                Watched watched = new();
+                float moved = 0f;
+                yield return Run(movers, 100, tick =>
+                {
+                    Walk(movers[0], Vector3.forward, 4f);
+                    Walk(movers[1], Vector3.forward, 1f);
+                }, watched, 30, () => moved = Mathf.Max(moved, Vector3.ProjectOnPlane(GetPlace(movers[2]) - place, Vector3.up).magnitude));
+                AssertClean(watched);
+                Assert.Less(moved, 1e-3f, "idle one");
+                AssertSameEnds(movers);
+                DestroyAll();
+            }
+        }
+
+        /// <summary>They come along the wall from either side. The one that is not at the wall has room to slide past the other one.</summary>
+        [UnityTest]
+        public IEnumerator HeadOn_GetPastEachOther_BesideAWall([Values(0.1f, 0.57f, 0.79f)] float gap, [Values(4f, 1f)] float speedOfOther)
+        {
+            for (int order = 0; order < 2; order++)
+            {
+                CreateFloor();
+                CreateBox(new(Radius + KinematicMotor.Skin + 0.5f, 1f, 0f), new(1f, 3f, 40f));
+                CharacterMover[] movers = CreateMovers(order == 1, Vector3.zero, new(KinematicMotor.Skin - gap, 0f, 3f));
+                Watched watched = new();
+                yield return Run(movers, 150, tick =>
+                {
+                    Walk(movers[0], Vector3.forward, 4f);
+                    Walk(movers[1], Vector3.back, speedOfOther);
+                }, watched);
+                AssertClean(watched);
+                Assert.Zero(watched.Shakes, "jitter");
+                Assert.Greater(GetPlace(movers[0]).z, GetPlace(movers[1]).z, "past each other");
+                AssertSameEnds(movers);
+                DestroyAll();
+            }
+        }
+
+        /// <summary>Between a wall and somebody it can push, it still makes its way.</summary>
+        [UnityTest]
+        public IEnumerator Idle_IsPushedAside_ByWhoeverPushesAlongAWall([Values(4f, 7f)] float speed, [Values(0f, 37f)] float angle)
+        {
+            for (int order = 0; order < 2; order++)
+            {
+                CreateFloor();
+                CreateBox(new(Radius + KinematicMotor.Skin + 0.5f, 1f, 0f), new(1f, 3f, 40f));
+                CharacterMover[] movers = CreateMovers(order == 1, Vector3.zero, new(-0.565f, 0f, 2f));
+                movers[0].ContactRule = _ => CharacterContact.Push;
+                Watched watched = new();
+                yield return Run(movers, 120, tick => Walk(movers[0], Quaternion.Euler(0f, angle, 0f) * Vector3.forward, speed), watched);
+                AssertClean(watched);
+                Assert.Greater(GetPlace(movers[0]).z, 4f);
+                Assert.Less(GetPlace(movers[1]).x, -0.79f, "out of the way");
+                AssertSameEnds(movers);
+                DestroyAll();
+            }
+        }
+
+        /// <summary>The faster one comes along the wall from behind and does not fit in either. It follows.</summary>
+        [UnityTest]
+        public IEnumerator Walker_IsNotMovedAside_ByWhoeverDoesNotFitBetweenItAndAWall([Values(0.1f, 0.57f, 0.79f)] float gap, [Values(4f, 7f)] float speed)
+        {
+            for (int order = 0; order < 2; order++)
+            {
+                CreateFloor();
+                CreateBox(new(Radius + KinematicMotor.Skin + 0.5f, 1f, 0f), new(1f, 3f, 40f));
+                CharacterMover[] movers = CreateMovers(order == 1, Vector3.zero, new(KinematicMotor.Skin - gap, 0f, 1.5f));
+                Watched watched = new();
+                float aside = 0f;
+                yield return Run(movers, 150, tick =>
+                {
+                    Walk(movers[0], Vector3.forward, speed);
+                    Walk(movers[1], Vector3.forward, 1f);
+                }, watched, 30, () => aside = Mathf.Max(aside, Mathf.Abs(GetPlace(movers[1]).x - KinematicMotor.Skin + gap)));
+                AssertClean(watched);
+                Assert.Less(aside, 1e-3f, "to the side");
+                Assert.AreEqual(1.5f + 150f * Time.fixedDeltaTime, GetPlace(movers[1]).z, 0.03f, "its own way");
+                Assert.AreEqual(2f * Radius, (GetPlace(movers[0]) - GetPlace(movers[1])).magnitude, 0.01f, "they touch");
+                AssertSameEnds(movers);
+                DestroyAll();
+            }
+        }
+
         /// <summary>As with a stick that is hardly tilted, or almost through the middle.</summary>
         [UnityTest]
         public IEnumerator Idle_IsPassed_HoweverSlowly([Values(1f, 0.5f, 0.1f)] float input)
@@ -1554,6 +1955,21 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.IsTrue(movers[1].IsGrounded);
             Assert.AreEqual(0f, GetPlace(movers[1]).y, 0.01f);
             TestAssert.AreEqual(Vector3.zero, Vector3.ProjectOnPlane(GetPlace(movers[0]), Vector3.up), "below", 1e-3f);
+        }
+
+        /// <summary>Along the wall it takes much more way to get apart than straight away from each other.</summary>
+        [UnityTest]
+        public IEnumerator SpawnedInEachOther_AreNotThrownAlongAWall([Values(0.3f, 0.7f, 0.79f)] float apart, [Values(0f, 0.1f)] float ahead)
+        {
+            CreateFloor();
+            CreateBox(new(Radius + KinematicMotor.Skin + 0.5f, 1f, 0f), new(1f, 3f, 40f));
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(-apart, 0f, ahead));
+            Watched watched = new();
+            yield return Run(movers, 60, tick => Walk(movers[0], Vector3.forward, 4f), watched);
+            Assert.LessOrEqual(GetOverlap(movers[0], movers[1]), 1e-3f);
+
+            // 2 m/s apart, besides what it walks.
+            Assert.Less(watched.Step, 6.1f * Time.fixedDeltaTime, "thrown");
         }
 
         [UnityTest]

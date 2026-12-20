@@ -140,6 +140,9 @@ namespace ThanhDV.CharacterMovement
         /// <summary>What rounding has left out of the carry so far. Far from the origin it adds up to a visible drift.</summary>
         private Vector3 carryRest;
 
+        /// <summary>How far the platform takes the character in this tick without its walk. Less than it goes itself where something is in the way.</summary>
+        internal Vector3 WayOfCarry { get; private set; }
+
         private Collider carrier;
 
         /// <summary>What has the same frame as the carrier moves along with the character. Null when the carrier has no rigidbody.</summary>
@@ -1078,6 +1081,7 @@ namespace ThanhDV.CharacterMovement
                 }
             }
 
+            WayOfCarry = Position - start;
             Collider support = FindSupport(out normal);
             Position = start;
             return support;
