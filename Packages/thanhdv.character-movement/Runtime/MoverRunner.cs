@@ -42,9 +42,27 @@ namespace ThanhDV.CharacterMovement
             Movers.Remove(mover);
         }
 
+        /// <summary>All that there are now, also those that take part from the next tick on only.</summary>
+        public static void GetMovers(List<CharacterMover> movers)
+        {
+            movers.Clear();
+            movers.AddRange(Movers);
+        }
+
         public static bool IsMover(Rigidbody body)
         {
             return Bodies.Contains(body);
+        }
+
+        /// <summary>From here on <see cref="IsMover"/> knows these and no others.</summary>
+        public static void FindBodies(List<CharacterMover> movers)
+        {
+            Bodies.Clear();
+
+            foreach (CharacterMover mover in movers)
+            {
+                Bodies.Add(mover.Body);
+            }
         }
 
         private static void CreateInstance()
@@ -63,12 +81,7 @@ namespace ThanhDV.CharacterMovement
             MovingPlatform.BeginTick();
             Moving.Clear();
             Moving.AddRange(Movers);
-            Bodies.Clear();
-
-            foreach (CharacterMover mover in Moving)
-            {
-                Bodies.Add(mover.Body);
-            }
+            FindBodies(Moving);
 
             // While everything still stands where it has been seen last.
             CharacterTurns.Solve(Moving);

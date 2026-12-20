@@ -43,7 +43,10 @@ namespace ThanhDV.CharacterMovement
         }
     }
 
-    /// <summary>Holds the velocity along one direction at a fixed speed, every tick, while active.</summary>
+    /// <summary>
+    /// Holds the velocity along one direction at a fixed speed, every tick, while active. Or goes as far as the game says from tick
+    /// to tick, see <see cref="ByDisplacement"/>.
+    /// </summary>
     public readonly struct VelocityPhase
     {
         public Vector3 Direction { get; }
@@ -70,9 +73,19 @@ namespace ThanhDV.CharacterMovement
         /// </summary>
         public bool TurnsWithUp { get; }
 
+        /// <summary>
+        /// While false, the way is exactly the one that the phase says, for example over a ledge: the ground does not lead it, and
+        /// no platform takes the character along. Floors, steps and ramps are only in the way, and it slides along them as in the air.
+        /// A platform that runs into it still pushes it. Who is right above the ground still counts as grounded.
+        /// </summary>
+        public bool KeepsGround { get; }
+
+        /// <summary>It has no direction or speed of its own.</summary>
+        internal bool GoesByDisplacement { get; }
+
         public VelocityPhase(Vector3 direction, float speed, float duration, float exitSpeed, GravityMode gravityMode = GravityMode.Ignore,
             EntryVelocity entryVelocity = EntryVelocity.Keep, bool endOnContact = false, uint canceledBy = 0,
-            bool turnsWithUp = false)
+            bool turnsWithUp = false, bool keepsGround = true)
         {
             if (!KinematicMotor.IsDirection(direction))
             {
@@ -103,11 +116,45 @@ namespace ThanhDV.CharacterMovement
             EndOnContact = endOnContact;
             CanceledBy = canceledBy;
             TurnsWithUp = turnsWithUp;
+            KeepsGround = keepsGround;
+            GoesByDisplacement = false;
+        }
+
+        private VelocityPhase(float duration, GravityMode gravityMode, EntryVelocity entryVelocity, bool endOnContact, uint canceledBy, bool keepsGround)
+        {
+            if (!(duration > 0f))
+            {
+                throw new ArgumentOutOfRangeException(nameof(duration), "Duration must be positive.");
+            }
+
+            Direction = Vector3.zero;
+            Speed = ExitSpeed = 0f;
+            Duration = duration;
+            GravityMode = gravityMode;
+            EntryVelocity = entryVelocity;
+            EndOnContact = endOnContact;
+            CanceledBy = canceledBy;
+            TurnsWithUp = false;
+            KeepsGround = keepsGround;
+            GoesByDisplacement = true;
+        }
+
+        /// <summary>
+        /// For what an animation or a path leads, such as an attack with root motion or a climb. It goes where
+        /// <see cref="CharacterMover.MovePhase"/> says and otherwise stays in place. Gravity and impulses move the character besides
+        /// that, and what they have made of its velocity is all that is left at the end. Without a duration it goes on until it is
+        /// ended, so also end it when the script that leads it is disabled.
+        /// </summary>
+        /// <param name="entryVelocity">What becomes of all of the velocity, as there is no direction.</param>
+        public static VelocityPhase ByDisplacement(GravityMode gravityMode, float duration = float.PositiveInfinity,
+            EntryVelocity entryVelocity = EntryVelocity.Drop, bool endOnContact = false, uint canceledBy = 0, bool keepsGround = true)
+        {
+            return new VelocityPhase(duration, gravityMode, entryVelocity, endOnContact, canceledBy, keepsGround);
         }
 
         internal VelocityPhase With(Vector3 direction, float speed)
         {
-            return new VelocityPhase(direction, speed, Duration, ExitSpeed, GravityMode, EntryVelocity, EndOnContact, CanceledBy, TurnsWithUp);
+            return new VelocityPhase(direction, speed, Duration, ExitSpeed, GravityMode, EntryVelocity, EndOnContact, CanceledBy, TurnsWithUp, KeepsGround);
         }
     }
 }

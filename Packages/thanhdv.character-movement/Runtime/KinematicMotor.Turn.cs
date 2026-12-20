@@ -1,9 +1,10 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
 namespace ThanhDV.CharacterMovement
 {
-    // Turning the capsule to another up.
+    // Turning the capsule to another up, and making it lower or higher.
     public sealed partial class KinematicMotor
     {
         /// <summary>The way is looked at in slices no wider than this, in radians.</summary>
@@ -23,7 +24,7 @@ namespace ThanhDV.CharacterMovement
 
         private int turnQueries;
 
-        /// <summary>Characters that this one does not turn into. They are not found by queries, see <see cref="LeavesMoversAside"/>.</summary>
+        /// <summary>Characters that this one neither turns nor grows into. They are not found by queries, see <see cref="LeavesMoversAside"/>.</summary>
         internal List<KinematicMotor> InTheWayOfTurns { get; } = new();
 
         /// <summary>From the center to the upper end of the line in the middle of the capsule.</summary>
@@ -49,6 +50,29 @@ namespace ThanhDV.CharacterMovement
             return TryTurnAbout(isGrounded ? feet : 0f, up, axis, angle) || TryTurnAbout(isGrounded ? 0f : feet, up, axis, angle)
                 ? TurnResult.Turned
                 : TurnResult.Blocked;
+        }
+
+        /// <summary>The center of the round bottom stays where it is. False when there is no room, then nothing has changed.</summary>
+        internal bool TrySetHeight(float height)
+        {
+            if (!(height >= 2f * Radius) || float.IsInfinity(height))
+            {
+                throw new ArgumentOutOfRangeException(nameof(height), "Height must be finite and at least 2*radius.");
+            }
+
+            turnQueries = 0;
+
+            // Only what is added on top.
+            if (height > Height && !IsFree(LowerCenter, Up, Height - 2f * Radius, height - 2f * Radius, 0f))
+            {
+                return false;
+            }
+
+            Position += Up * (0.5f * (height - Height));
+            Height = height;
+            SetUp(Up);
+            ForgetPlace();
+            return true;
         }
 
         internal bool IsOtherUp(Vector3 up)

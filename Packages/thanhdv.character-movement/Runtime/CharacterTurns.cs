@@ -7,6 +7,8 @@ namespace ThanhDV.CharacterMovement
     /// <summary>Turns the characters to the up that they want, one after the other, so that none turns into another one.</summary>
     internal static class CharacterTurns
     {
+        private static readonly List<CharacterMover> Others = new();
+
         // Who turns first does not depend on who was created first.
         private static readonly Comparison<CharacterMover> ByPlace = (a, b) => CharacterContacts.ComparePlaces(a.Motor.Position, b.Motor.Position);
 
@@ -63,6 +65,29 @@ namespace ThanhDV.CharacterMovement
                 mover.Turn();
                 inTheWay.Clear();
             }
+        }
+
+        /// <summary>Tells the motor whom this one must not grow into.</summary>
+        public static void FindInTheWay(CharacterMover mover, float height)
+        {
+            MoverRunner.GetMovers(Others);
+
+            foreach (CharacterMover other in Others)
+            {
+                float reach = height + other.Motor.Height;
+
+                if (mover != other && (mover.Motor.Position - other.Motor.Position).sqrMagnitude < reach * reach && CanMeet(mover, other)
+                    && mover.AskRule(other) != CharacterContact.Pass && CanMeet(mover, other)
+                    && other.AskRule(mover) != CharacterContact.Pass && CanMeet(mover, other))
+                {
+                    mover.Motor.InTheWayOfTurns.Add(other.Motor);
+                }
+            }
+
+            // Only who has been asked. Whom a rule has disabled or enabled just now is an obstacle like any other.
+            Others.RemoveAll(other => !other.IsThere);
+            MoverRunner.FindBodies(Others);
+            Others.Clear();
         }
 
         /// <summary>Whether the first one may meet the other one while it turns, about its feet or about its center.</summary>

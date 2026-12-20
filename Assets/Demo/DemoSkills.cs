@@ -203,7 +203,7 @@ public sealed class DemoSkills : MonoBehaviour
 
     private void OnGUI()
     {
-        GUILayout.Space(45f);
+        GUILayout.Space(67f);
         GUILayout.Label($"E dash, Q charge at the target, F leap, C {(mark.HasValue ? "dash to the marked place" : "mark this place")}");
         GUILayout.Label($"1 knock back, 2 stun, 3 root, 4 slow, 5 freeze   on {(hitsItself ? "myself" : "the target")} (T)");
         GUILayout.Label($"last phase ended: {mover.LastPhaseEnd.Reason}   {status}");

@@ -21,6 +21,10 @@ namespace ThanhDV.CharacterMovement
         private int lastPhaseId;
         private double phaseTimeLeft;
 
+        // For a phase that goes by displacement: what is still to come, and where the last tick of it led.
+        private Vector3 pendingDisplacement;
+        private Vector3 displacementIntent;
+
         // The active phase, from its first tick on. Until then it has not changed anything.
         private bool isPhaseDriving;
 
@@ -65,6 +69,16 @@ namespace ThanhDV.CharacterMovement
 
         public Vector3 Position => motor.Position;
 
+        /// <summary>
+        /// What was in the way in the last tick, or pushed the character: walls, ceilings, slopes that are too steep, platforms and
+        /// other characters. Each face once, in no particular order and no more than the first eight. Where others have then held the
+        /// character back or moved it, by more than 5 mm since the move that met something, that is looked for again: it is left out
+        /// when it is not found, and another part of the same mesh may be told in its place. Not what it can stand on, also when that
+        /// ends a phase: for that see <see cref="MovementResult.Support"/>. Only while a phase does not keep the ground, that is in the
+        /// way like a wall. Read it before the next tick, <see cref="Teleport"/> or disabling: these write over it.
+        /// </summary>
+        public ReadOnlySpan<MovementContact> Contacts => motor.Contacts;
+
         /// <summary>The axis of the capsule. Independent of gravity. See <see cref="Turn"/>.</summary>
         public Vector3 Up => motor.Up;
 
@@ -86,11 +100,14 @@ namespace ThanhDV.CharacterMovement
 
         internal bool IsPhaseDriving => isPhaseDriving;
 
+        /// <summary>Whether the ground leads it in the next tick, and what it stands on takes it along.</summary>
+        internal bool KeepsGround => ActivePhaseId == 0 || activePhase.KeepsGround;
+
         /// <summary>A phase has moved it in this tick, and the others still move. Then <see cref="EndTick"/> is needed.</summary>
         internal bool IsInTickOfPhase { get; private set; }
 
         /// <summary>Where the active phase wants to go. Nowhere without any speed.</summary>
-        internal Vector3 PhaseIntent => activePhase.Speed > 0f ? activePhase.Direction : Vector3.zero;
+        internal Vector3 PhaseIntent => activePhase.GoesByDisplacement ? displacementIntent : activePhase.Speed > 0f ? activePhase.Direction : Vector3.zero;
 
         /// <summary>See <see cref="MovementRequest.SideVelocity"/> and <see cref="MovementRequest.FullVelocity"/>. While a phase drives.</summary>
         internal Vector3 SideVelocity => sideVelocity;
@@ -113,7 +130,7 @@ namespace ThanhDV.CharacterMovement
         /// <param name="id">Of the new phase, or zero.</param>
         public bool TryBeginPhase(in VelocityPhase phase, uint kind, out int id)
         {
-            if (phase.Direction == Vector3.zero)
+            if (!(phase.Duration > 0f))
             {
                 throw new ArgumentException("Use the constructor with parameters.", nameof(phase));
             }
@@ -145,7 +162,40 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
+            if (activePhase.GoesByDisplacement)
+            {
+                throw new InvalidOperationException("This phase goes by displacement. Use MovePhase.");
+            }
+
             activePhase = activePhase.With(direction, speed);
+            return true;
+        }
+
+        /// <summary>
+        /// Leads a phase that goes by displacement so much farther in the next tick, in world space. All that comes until then adds
+        /// up, and counts once: what something in the way has cut off is not made up for. So it can be called whenever there is
+        /// something new, as with <c>Animator.deltaPosition</c> in <c>OnAnimatorMove</c>. On the ground, leave out what only lets the
+        /// animation bob up and down: going up fast takes the character off the ground. It is part of the velocity during that tick.
+        /// </summary>
+        /// <returns>False if it is not active any more.</returns>
+        public bool MovePhase(int id, Vector3 displacement)
+        {
+            if (ActivePhaseId == 0 || ActivePhaseId != id)
+            {
+                return false;
+            }
+
+            if (!activePhase.GoesByDisplacement)
+            {
+                throw new InvalidOperationException("This phase has a direction and a speed. Use UpdatePhase.");
+            }
+
+            if (float.IsNaN(displacement.sqrMagnitude) || float.IsInfinity(displacement.sqrMagnitude))
+            {
+                throw new ArgumentException("Displacement must be finite.", nameof(displacement));
+            }
+
+            pendingDisplacement += displacement;
             return true;
         }
 
@@ -195,6 +245,7 @@ namespace ThanhDV.CharacterMovement
                 LeavePhase(activePhase);
             }
 
+            pendingDisplacement = Vector3.zero;
             LastPhaseEnd = new PhaseEnd(ActivePhaseId, reason);
             ActivePhaseId = 0;
             activePhase = default;
@@ -234,6 +285,7 @@ namespace ThanhDV.CharacterMovement
             EndPhase(reason);
             leavingPhase = default;
             IsInTickOfPhase = false;
+            motor.ForgetContacts();
             jumpedOffNormal = lastGroundNormal = Vector3.zero;
             hasTurned = false;
             SelfVelocity = Vector3.zero;
@@ -283,6 +335,17 @@ namespace ThanhDV.CharacterMovement
             return TurnResult.Turned;
         }
 
+        /// <summary>
+        /// Makes the capsule lower or higher, in world units, for example to crouch. Its feet stay where they are. Counts at once, so
+        /// call it between two ticks. When there is no room to grow, nothing changes: ask again later.
+        /// </summary>
+        /// <param name="height">At least twice the radius.</param>
+        /// <returns>False if there is no room.</returns>
+        public bool TrySetHeight(float height)
+        {
+            return motor.TrySetHeight(height);
+        }
+
         private void TurnPhase(Quaternion turn)
         {
             activePhase = activePhase.With(turn * activePhase.Direction, activePhase.Speed);
@@ -307,7 +370,9 @@ namespace ThanhDV.CharacterMovement
         internal MovementResult Simulate(float deltaTime, MovementInput input, Vector3[] carryDisplacements, Vector3 carrierTurn)
         {
             bool hasPhase = ActivePhaseId != 0;
+            carryDisplacements = KeepsGround ? carryDisplacements : null;
             Vector3 slowdown = Vector3.zero;
+            Vector3 led = Vector3.zero;
             hasTurned = false;
             SelfVelocity = input.Frozen ? Vector3.zero : SelfVelocity;
 
@@ -349,7 +414,7 @@ namespace ThanhDV.CharacterMovement
 
             if (hasPhase)
             {
-                velocity = DrivePhase(deltaTime, out slowdown);
+                velocity = DrivePhase(deltaTime, out slowdown, out led);
             }
 
             // Before locomotion: braking then cancels a push weaker than itself and only lets the excess through.
@@ -386,7 +451,7 @@ namespace ThanhDV.CharacterMovement
 
             if (input.Frozen)
             {
-                velocity = slowdown = Vector3.zero;
+                velocity = slowdown = led = Vector3.zero;
             }
 
             isThrownBack = Vector3.Dot(velocity + slowdown, activePhase.Direction) < 0f;
@@ -396,11 +461,14 @@ namespace ThanhDV.CharacterMovement
                 TrackedIntent = PhaseIntent,
                 NeedsOwnWay = true,
                 CarryDisplacements = carryDisplacements,
-                Carrier = Support,
+
+                // Otherwise what it stood on is like any other platform.
+                Carrier = KeepsGround ? Support : null,
                 CarrierTurn = carrierTurn,
-                SideVelocity = hasPhase ? Vector3.ProjectOnPlane(velocity, activePhase.Direction) : Vector3.zero,
+                SideVelocity = hasPhase ? Vector3.ProjectOnPlane(velocity - led, activePhase.Direction) : Vector3.zero,
                 FullVelocity = slowdown == Vector3.zero ? Vector3.zero : velocity + slowdown,
                 StopsOnContact = activePhase.EndOnContact,
+                IgnoresGround = !KeepsGround,
             };
             MovementResult result = motor.MoveInSameTick(request, deltaTime);
             result.Jumped = jumps;
@@ -428,7 +496,8 @@ namespace ThanhDV.CharacterMovement
         }
 
         /// <param name="slowdown">What it lacks in its last tick, to end in time.</param>
-        private Vector3 DrivePhase(float deltaTime, out Vector3 slowdown)
+        /// <param name="led">What of the velocity is there for this tick only, for a phase that goes by displacement.</param>
+        private Vector3 DrivePhase(float deltaTime, out Vector3 slowdown, out Vector3 led)
         {
             if (!isPhaseDriving)
             {
@@ -445,7 +514,10 @@ namespace ThanhDV.CharacterMovement
             float speed = activePhase.Speed * (phaseTimeLeft > deltaTime - PhaseTimeTolerance ? 1f : (float)(phaseTimeLeft / deltaTime));
             slowdown = activePhase.Direction * (activePhase.Speed - speed);
             phaseTimeLeft -= deltaTime;
-            return sideVelocity + activePhase.Direction * speed;
+            led = pendingDisplacement / deltaTime;
+            displacementIntent = led.normalized;
+            pendingDisplacement = Vector3.zero;
+            return sideVelocity + activePhase.Direction * speed + led;
         }
 
         /// <summary>After everything that can be in the way of the phase in this tick.</summary>
@@ -453,7 +525,7 @@ namespace ThanhDV.CharacterMovement
         {
             IsInTickOfPhase = false;
 
-            if (leavingPhase.Direction != Vector3.zero)
+            if (leavingPhase.Duration > 0f)
             {
                 LeavePhase(leavingPhase);
                 leavingPhase = default;

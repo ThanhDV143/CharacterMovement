@@ -34,6 +34,9 @@ namespace ThanhDV.CharacterMovement
         /// <summary>SelfVelocity as it would be if the last tick of a phase were not slower to end in time. Resolved like SideVelocity.</summary>
         internal Vector3 FullVelocity;
 
+        /// <summary>Floors are in the way like walls: no following of the ground, no steps, no snap. Not together with a carry.</summary>
+        internal bool IgnoresGround;
+
         /// <summary>The tracked intent wants to reach what is in its way, so nothing may lead the move past it.</summary>
         internal bool StopsOnContact;
     }

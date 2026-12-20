@@ -71,8 +71,8 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>
         /// Kept until changed. While true, the character stays where it is, also in the air: it neither walks nor falls nor jumps,
-        /// and impulses, accelerations and calls of <see cref="Jump"/> are lost. Its platform and other characters still move it, and
-        /// the time of its phase goes on. Afterwards it is at rest.
+        /// and impulses, accelerations and calls of <see cref="Jump"/> and <see cref="MovePhase"/> are lost. Its platform and other
+        /// characters still move it, and the time of its phase goes on. Afterwards it is at rest.
         /// </summary>
         public bool Frozen
         {
@@ -118,6 +118,9 @@ namespace ThanhDV.CharacterMovement
 
         public MovementResult LastResult { get; private set; }
 
+        /// <inheritdoc cref="MovementSimulation.Contacts"/>
+        public ReadOnlySpan<MovementContact> Contacts => simulation.Contacts;
+
         /// <summary>
         /// Velocity of the platform that the character stood on when the last tick began, where it stood. Not part of
         /// <see cref="Velocity"/>: to keep it in a jump, add it as an impulse after the tick in which <see cref="MovementResult.Jumped"/> is set.
@@ -130,7 +133,8 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>
         /// What this character does to another one in its way. Asked once per tick for everyone it meets, and before that once for
-        /// everyone close by when one of them is to turn to another <see cref="Up"/>. The other one is asked as well: they pass each
+        /// everyone close by when one of them is to turn to another <see cref="Up"/>, and when it is to grow, see
+        /// <see cref="TrySetHeight"/>. The other one is asked as well: they pass each
         /// other as soon as one of them says so, and one that blocks can still be pushed. Without an answer it blocks. It passes
         /// whoever is not in its collision mask, where
         /// <see cref="Physics.IgnoreCollision(Collider, Collider)"/> is set for the two capsules, and where one of these is disabled
@@ -160,7 +164,7 @@ namespace ThanhDV.CharacterMovement
             Vector3 scale = transform.lossyScale;
             float radius = capsule.radius * Mathf.Max(Mathf.Abs(scale.x), Mathf.Abs(scale.z));
             float height = Mathf.Max(capsule.height * Mathf.Abs(scale.y), 2f * radius);
-            centerInBody = Quaternion.Inverse(transform.rotation) * transform.TransformVector(capsule.center);
+            centerInBody = GetCenterInBody();
 
             motor = new KinematicMotor(gameObject.scene.GetPhysicsScene(), radius, height, transform.position, motorSettings)
             {
@@ -169,6 +173,11 @@ namespace ThanhDV.CharacterMovement
             };
             simulation = new MovementSimulation(motor, gravity, locomotionSettings);
             DesiredUp = motor.Up;
+        }
+
+        private Vector3 GetCenterInBody()
+        {
+            return Quaternion.Inverse(transform.rotation) * transform.TransformVector(capsule.center);
         }
 
         /// <summary>While disabled, the object may have been moved and pushes keep arriving. Start clean.</summary>
@@ -230,7 +239,7 @@ namespace ThanhDV.CharacterMovement
                 JumpsLate = JumpTolerance > 0f && airTime < JumpTolerance + TimeTolerance,
             };
 
-            MovingPlatform platform = MovingPlatform.Find(simulation.Support);
+            MovingPlatform platform = simulation.KeepsGround ? MovingPlatform.Find(simulation.Support) : null;
             Vector3[] carry = null;
             Vector3 carried = Vector3.zero;
             Vector3 turn = Vector3.zero;
@@ -256,12 +265,15 @@ namespace ThanhDV.CharacterMovement
 
             if (simulation.IsPhaseDriving)
             {
-                Contact.BeginPhase(simulation.SideVelocity * Time.fixedDeltaTime, simulation.FullVelocity * Time.fixedDeltaTime, simulation.PhaseIntent, simulation.IsGrounded);
+                Contact.BeginPhase(simulation.SideVelocity * Time.fixedDeltaTime, simulation.FullVelocity * Time.fixedDeltaTime, simulation.PhaseIntent, IsOnGround);
             }
 
             contactSupport = result.Support;
             contactNormal = result.SupportNormal;
         }
+
+        /// <summary>And led by it, after its own move.</summary>
+        private bool IsOnGround => simulation.IsGrounded && motor.KeepsGround;
 
         internal bool IsInSameWorld(CharacterMover other)
         {
@@ -316,6 +328,11 @@ namespace ThanhDV.CharacterMovement
             }
         }
 
+        internal void AddContact(CharacterMover other, Vector3 normal)
+        {
+            motor.AddContact(other.capsule, normal);
+        }
+
         /// <summary>False when it is there already, or when it cannot stay there.</summary>
         internal bool TryGoBack()
         {
@@ -356,6 +373,11 @@ namespace ThanhDV.CharacterMovement
             progress = Vector3.Lerp(progress, Contact.Way, share);
         }
 
+        internal void ForgetContactsOutOfReach()
+        {
+            motor.ForgetContactsOutOfReach();
+        }
+
         internal void RememberStep()
         {
             if (!Contact.CanStay)
@@ -376,7 +398,7 @@ namespace ThanhDV.CharacterMovement
             result.Crushed |= Contact.IsStuck;
 
             // With their heads apart, as on a planet, two that meet on the ground would lift each other off it.
-            bool isHeldDown = simulation.IsGrounded && contactSupport != null;
+            bool isHeldDown = IsOnGround && contactSupport != null;
             simulation.EndContact(GetVelocity(Contact.SelfMove), contactSupport, contactNormal, ref result);
 
             if (Contact.HasPhase)
@@ -459,6 +481,12 @@ namespace ThanhDV.CharacterMovement
             return simulation.UpdatePhase(id, direction, speed);
         }
 
+        /// <inheritdoc cref="MovementSimulation.MovePhase"/>
+        public bool MovePhase(int id, Vector3 displacement)
+        {
+            return simulation.MovePhase(id, displacement);
+        }
+
         /// <inheritdoc cref="MovementSimulation.TryCancelPhase"/>
         public bool TryCancelPhase(uint kind)
         {
@@ -469,6 +497,35 @@ namespace ThanhDV.CharacterMovement
         public bool EndPhase(int id)
         {
             return simulation.EndPhase(id);
+        }
+
+        /// <inheritdoc cref="MovementSimulation.TrySetHeight"/>
+        /// <remarks>
+        /// Changes the collider as well. Other characters are in the way unless one of the two passes the other, see
+        /// <see cref="ContactRule"/>. Not for use in such a rule.
+        /// </remarks>
+        public bool TrySetHeight(float height)
+        {
+            float before = motor.Height;
+
+            if (height > before && !float.IsInfinity(height))
+            {
+                CharacterTurns.FindInTheWay(this, height);
+            }
+
+            bool isSet = simulation.TrySetHeight(height);
+            motor.InTheWayOfTurns.Clear();
+
+            if (isSet)
+            {
+                float scale = transform.lossyScale.y;
+                capsule.height = height / Mathf.Abs(scale);
+                capsule.center += Vector3.up * (0.5f * (height - before) / scale);
+                centerInBody = GetCenterInBody();
+                centerOffset = rotation * centerInBody;
+            }
+
+            return isSet;
         }
 
         /// <summary>Moves the object's pivot without collision or interpolation and drops all motion.</summary>

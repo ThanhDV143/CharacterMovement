@@ -484,6 +484,16 @@ namespace ThanhDV.CharacterMovement
             foreach (CharacterMover mover in movers)
             {
                 mover.RememberStep();
+                mover.ForgetContactsOutOfReach();
+            }
+
+            foreach (Pair pair in Pairs)
+            {
+                if (IsTouching(pair, RestSpeed * deltaTime))
+                {
+                    pair.A.AddContact(pair.B, pair.Normal);
+                    pair.B.AddContact(pair.A, -pair.Normal);
+                }
             }
 
             foreach (CharacterMover mover in movers)

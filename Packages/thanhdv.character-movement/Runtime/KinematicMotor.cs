@@ -108,6 +108,9 @@ namespace ThanhDV.CharacterMovement
         // Of the floor that is looked at.
         private FloorEnd end;
 
+        /// <summary>What <see cref="MovementRequest.IgnoresGround"/> of the last move says. It holds for <see cref="Shift"/> as well.</summary>
+        internal bool KeepsGround { get; private set; } = true;
+
         // Valid during Move only.
         private Vector3 trackedIntent;
         private Vector3 resolvedVelocity;
@@ -158,6 +161,9 @@ namespace ThanhDV.CharacterMovement
         /// <summary>How far the character has to be lifted to get over what it is in.</summary>
         private float stepRaise;
 
+        /// <summary>The wall on the platform that the walk was last found to lead into.</summary>
+        private Contact mountedWall;
+
         /// <summary>Steps on the platform hold the character during the carry: they could not be climbed at once.</summary>
         private bool stepsHold;
         private Vector3 snapped;
@@ -165,7 +171,7 @@ namespace ThanhDV.CharacterMovement
         private Vector3 recovered;
 
         public float Radius { get; }
-        public float Height { get; }
+        public float Height { get; private set; }
         public Vector3 Up { get; private set; }
 
         /// <summary>Capsule center. Setting it teleports: nothing in between is checked.</summary>
@@ -339,16 +345,19 @@ namespace ThanhDV.CharacterMovement
             intentBlocked = false;
             stopsOnContact = request.StopsOnContact;
             needsOwnWay = request.NeedsOwnWay;
+            KeepsGround = !request.IgnoresGround;
             SetCarrier(request.Carrier);
             snapped = settled = recovered = Vector3.zero;
             intoStep = Vector3.zero;
             HasLostPlace = false;
+            ForgetContacts();
 
             bool caught = FindComingBy(request, deltaTime, false) ? !TryMoveAmongPlatforms(request, deltaTime) : !TryMoveAlong(request, deltaTime);
             bool crushed = !Depenetrate(Vector3.zero) || caught;
+            PlaceContacts();
             bool supported = FindGround(out Contact ground, out Vector3 supportNormal);
 
-            if (supported && !IsLeavingGround(resolvedVelocity, supportNormal))
+            if (KeepsGround && supported && !IsLeavingGround(resolvedVelocity, supportNormal))
             {
                 resolvedVelocity = RemoveDownward(resolvedVelocity);
                 sideVelocity = RemoveDownward(sideVelocity);
@@ -415,6 +424,7 @@ namespace ThanhDV.CharacterMovement
                 // does not count: the ground cancels it.
                 Depenetrate(whole + Vector3.ProjectOnPlane(request.SelfVelocity * deltaTime, Up));
                 Vector3 from = Position;
+                int contactsBefore = contactCount;
                 caught = !TryCarry(request, start, whole, hasMounted, deltaTime);
 
                 if (intoStep.magnitude > MinMove && !TryClimbMountedStep())
@@ -423,6 +433,7 @@ namespace ThanhDV.CharacterMovement
                     // them, and does this part of its walk when the platform has arrived.
                     Vector3 left = intoStep;
                     Position = from;
+                    contactCount = contactsBefore;
                     resolvedVelocity = request.SelfVelocity;
                     sideVelocity = request.SideVelocity;
                     fullVelocity = request.FullVelocity;
@@ -615,7 +626,7 @@ namespace ThanhDV.CharacterMovement
 
                 if (isMet || isHeld)
                 {
-                    met = isHeld ? step : met;
+                    met = mountedWall = isHeld ? step : met;
                     normal = Quaternion.Inverse(turn) * met.Normal;
                     share = met.Distance / distance;
                     Vector3 rest = selfMove * (1f - share);
@@ -937,6 +948,7 @@ namespace ThanhDV.CharacterMovement
                 if (isReached)
                 {
                     planeCount = 0;
+                    AddContact(mountedWall);
                     AddObstruction(walkedInto);
                 }
             }
@@ -957,6 +969,7 @@ namespace ThanhDV.CharacterMovement
             if (isMet)
             {
                 planeCount = 0;
+                AddContact(wall);
                 AddObstruction(ToRotation(-turnToCome) * wall.Normal);
                 isClear = TryLeaveMounted(wall.Normal, (length - wall.Distance) * -Vector3.Dot(direction, wall.Normal), turnToCome, out _);
                 reached = GetPlaceAtEnd(carriedTo, end, turnToCome);
@@ -1020,6 +1033,12 @@ namespace ThanhDV.CharacterMovement
             }
 
             bool isStopped = FindContact(Position, outward, distance, out Contact stop);
+
+            if (isStopped)
+            {
+                AddContact(stop);
+            }
+
             Position += outward * (isStopped ? stop.Distance : distance);
             left = isStopped ? (distance - stop.Distance) * slant : 0f;
 
@@ -1105,6 +1124,7 @@ namespace ThanhDV.CharacterMovement
             trackedIntent = resolvedVelocity = sideVelocity = fullVelocity = Vector3.zero;
             MoveSubstep(velocity, displacement, 0f);
             Depenetrate(Vector3.zero);
+            PlaceContacts();
             return FindSupport(out normal);
         }
 
@@ -1148,11 +1168,13 @@ namespace ThanhDV.CharacterMovement
         private bool AddWalls(Vector3 direction, Vector3 selfVelocity, Vector3[] stops, ref int count)
         {
             Vector3 place = Position;
+            int contactsBefore = contactCount;
             int before = count;
             ForgetPlace();
             trackedIntent = resolvedVelocity = sideVelocity = fullVelocity = Vector3.zero;
             MoveSubstep(selfVelocity, direction * ContactMargin, 0f, reach: GrazingReach);
             Position = place;
+            contactCount = contactsBefore;
             ForgetPlace();
 
             for (int i = 0; i < planeCount && count < stops.Length; i++)
@@ -1207,7 +1229,8 @@ namespace ThanhDV.CharacterMovement
             Vector3 mountedPlane = Vector3.zero;
             float share = 1f;
             planeCount = 0;
-            bool isStanding = FindGround(out Contact standing, out groundNormal);
+            Contact standing = default;
+            bool isStanding = KeepsGround && FindGround(out standing, out groundNormal);
             hasGroundLeft = !isStanding && placeAtEnd.HasValue && FindGroundAtEnd(placeAtEnd.Value, toComeBefore, out standing, out groundNormal);
             grounded = (isStanding || hasGroundLeft) && !IsLeavingGround(velocity, groundNormal);
 
@@ -1239,9 +1262,15 @@ namespace ThanhDV.CharacterMovement
             if (grounded && !hasGroundLeft && FindBankGuide(Vector3.ProjectOnPlane(selfMove, Up), carry, standing, out Vector3 carried, out Vector3 bankWall, out Vector3 bankAhead))
             {
                 // The wall only steers. What this tick really runs into is the bank itself.
-                Vector3 blocking = trackedIntent == Vector3.zero ? Vector3.zero : FindBankInTheWay(selfMove, carried);
+                Contact bankInTheWay = default;
+                Vector3 blocking = trackedIntent == Vector3.zero ? Vector3.zero : FindBankInTheWay(selfMove, carried, out bankInTheWay);
                 bool isBlocked = IsInTheWayOfIntent(blocking);
                 intentBlocked |= isBlocked;
+
+                if (isBlocked)
+                {
+                    AddContact(bankInTheWay);
+                }
 
                 // A dash that ends on contact and aims at the bank is there to reach it, not to be led past.
                 if (!stopsOnContact || (!isBlocked && Vector3.Dot(trackedIntent, bankAhead) >= -ObstructionTolerance))
@@ -1305,6 +1334,7 @@ namespace ThanhDV.CharacterMovement
                         if (met != Vector3.zero)
                         {
                             // Only for the velocity and the intent. The rest of the walk leads along the wall already, and the carry takes the wall along.
+                            AddContact(mountedWall);
                             AddObstruction(met);
                             mountedPlane = planes[--planeCount];
                             met = Vector3.zero;
@@ -1346,6 +1376,7 @@ namespace ThanhDV.CharacterMovement
                 }
                 else if (!grounded || !TryStepUp(contact, ref remaining, ref withoutClimb))
                 {
+                    AddContact(contact);
                     AddObstruction(contact.Normal);
                 }
                 else
@@ -1386,6 +1417,7 @@ namespace ThanhDV.CharacterMovement
                         Position = landed;
                         settled += landed - before;
                         groundNormal = snapNormal;
+                        AddContact(blocker);
                         intentBlocked |= IsInTheWayOfIntent(FlattenObstruction(bankNormal));
                         ApplyGroundContact();
                     }
@@ -1501,10 +1533,10 @@ namespace ThanhDV.CharacterMovement
         }
 
         /// <summary>The horizontal normal of the steep face that stops this very move, or zero.</summary>
-        private Vector3 FindBankInTheWay(Vector3 move, Vector3 start)
+        private Vector3 FindBankInTheWay(Vector3 move, Vector3 start, out Contact contact)
         {
             float distance = move.magnitude;
-            return FindContact(start, move / distance, distance, out Contact contact) && IsSteepBank(contact.Normal) ? FlattenObstruction(contact.Normal) : Vector3.zero;
+            return FindContact(start, move / distance, distance, out contact) && IsSteepBank(contact.Normal) ? FlattenObstruction(contact.Normal) : Vector3.zero;
         }
 
         /// <summary>Whether nothing but the one level floor below is near. Then there is no bank, and no ray is needed to tell.</summary>
@@ -2406,6 +2438,11 @@ namespace ThanhDV.CharacterMovement
         {
             Vector3 normal = contact.Normal;
 
+            if (!KeepsGround)
+            {
+                return false;
+            }
+
             // The character has already moved up to it.
             Contact reached = contact;
             reached.Distance = 0f;
@@ -2570,6 +2607,7 @@ namespace ThanhDV.CharacterMovement
 
                 if (isAlongWall)
                 {
+                    AddContact(wall);
                     AddObstruction(wall.Normal);
                 }
 
@@ -3608,6 +3646,7 @@ namespace ThanhDV.CharacterMovement
                     if (push > PlaneTolerance)
                     {
                         Position += normal * push;
+                        AddContact(new Contact { Collider = overlaps[i], Normal = normal });
                         moved = true;
                     }
                 }

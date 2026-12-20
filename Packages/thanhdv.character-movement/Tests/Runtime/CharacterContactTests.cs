@@ -1754,6 +1754,46 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.AreEqual(0f, movers[0].Velocity.magnitude, 0.01f, "setup: the other one was in the way, too");
         }
 
+        [UnityTest]
+        public IEnumerator LedPhase_Crouching_AndReadingContacts_LeaveNoGarbage()
+        {
+            CreateFloor();
+            CreateBox(new(Radius + KinematicMotor.Skin + 0.5f, 1f, 0f), new(1f, 3f, 40f));
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(0f, 0f, 0.81f));
+            yield return Run(movers, 2, _ => { }, new Watched());
+            TestDelegate tick = CreateTick();
+            int walls = 0;
+            int others = 0;
+
+            void Use()
+            {
+                foreach (bool keepsGround in KeepsGround)
+                {
+                    movers[0].TryBeginPhase(VelocityPhase.ByDisplacement(GravityMode.Ignore, keepsGround: keepsGround), uint.MaxValue, out int id);
+                    movers[0].MovePhase(id, new(0.02f, 0f, 0.02f));
+                    movers[0].TrySetHeight(1f);
+                    tick();
+
+                    foreach (MovementContact contact in movers[0].Contacts)
+                    {
+                        walls += contact.Normal.x < -0.9f ? 1 : 0;
+                        others += contact.Normal.z < -0.9f ? 1 : 0;
+                    }
+
+                    movers[0].TrySetHeight(1.8f);
+                    movers[0].EndPhase(id);
+                    tick();
+                }
+            }
+
+            Use();
+            Assert.AreEqual(2, walls, "setup");
+            Assert.AreEqual(2, others, "setup");
+            Assert.That(Use, new NUnit.Framework.Constraints.NotConstraint(new AllocatingGCMemoryConstraint()));
+        }
+
+        private static readonly bool[] KeepsGround = { true, false };
+
         /// <summary>One tick of all movers, whenever it is called.</summary>
         private static TestDelegate CreateTick()
         {

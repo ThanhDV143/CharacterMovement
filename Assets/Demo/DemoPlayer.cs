@@ -2,7 +2,7 @@ using ThanhDV.CharacterMovement;
 using UnityEngine;
 
 /// <summary>WASD move, Shift sprint, Space jump, R respawn, mouse look.</summary>
-[RequireComponent(typeof(CharacterMover), typeof(DemoStatus))]
+[RequireComponent(typeof(CharacterMover), typeof(DemoStatus), typeof(DemoWallRun))]
 public sealed class DemoPlayer : MonoBehaviour
 {
     [SerializeField] private Transform cameraTransform;
@@ -13,6 +13,7 @@ public sealed class DemoPlayer : MonoBehaviour
 
     private CharacterMover mover;
     private DemoStatus status;
+    private DemoWallRun wallRun;
     private Vector3 spawn;
     private float yaw;
     private float pitch = 20f;
@@ -24,6 +25,7 @@ public sealed class DemoPlayer : MonoBehaviour
     {
         mover = GetComponent<CharacterMover>();
         status = GetComponent<DemoStatus>();
+        wallRun = GetComponent<DemoWallRun>();
         spawn = transform.position;
     }
 
@@ -37,7 +39,8 @@ public sealed class DemoPlayer : MonoBehaviour
         mover.MoveInput = status.Hinder(move);
         mover.MoveSpeed = Input.GetKey(KeyCode.LeftShift) ? sprintSpeed : walkSpeed;
 
-        if (Input.GetKeyDown(KeyCode.Space))
+        // Otherwise it would jump off the wall and off the ground that is right below it.
+        if (Input.GetKeyDown(KeyCode.Space) && !wallRun.IsRunning)
         {
             mover.Jump();
         }
@@ -62,5 +65,6 @@ public sealed class DemoPlayer : MonoBehaviour
     {
         GUILayout.Label($"speed {mover.Velocity.magnitude:F1} m/s   grounded {mover.IsGrounded}   phase {mover.ActivePhaseId != 0}   crushed {mover.LastResult.Crushed}   turn {mover.LastTurn}");
         GUILayout.Label("WASD move, Shift sprint, Space jump, R respawn");
+        GUILayout.Label("left mouse attack, X climb, left Control crouch, Shift in the air beside a wall runs along it and Space jumps off");
     }
 }

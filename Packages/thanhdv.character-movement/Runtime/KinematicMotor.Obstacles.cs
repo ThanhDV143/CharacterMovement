@@ -118,7 +118,8 @@ namespace ThanhDV.CharacterMovement
             }
 
             Vector3 start = Position;
-            bool stood = FindGround(out _, out Vector3 normal) && !IsLeavingGround(request.SelfVelocity, normal);
+            Vector3 normal = Up;
+            bool stood = KeepsGround && FindGround(out _, out normal) && !IsLeavingGround(request.SelfVelocity, normal);
 
             // Only the platform moves then, so there is nothing to miss. Gravity goes on while the character stands.
             if ((stood ? RemoveDownward(request.SelfVelocity) : request.SelfVelocity).magnitude * deltaTime <= MinMove)
@@ -129,13 +130,13 @@ namespace ThanhDV.CharacterMovement
             MoveUnhindered(request, deltaTime);
             SetFrameFilter(FrameFilter.AllButOne, platform);
             bool isMet = TryFindMeeting(platform, Vector3.zero, out float share, out Vector3 place, out Contact met);
-            bool isFloor = isMet && !stood && Vector3.Dot(request.SelfVelocity, Up) < 0f && IsGroundAt(place, ref met, out normal);
+            bool isFloor = isMet && KeepsGround && !stood && Vector3.Dot(request.SelfVelocity, Up) < 0f && IsGroundAt(place, ref met, out normal);
 
             // On an edge, whether the character gets a hold depends on where the platform ends up.
             bool isLanding = isFloor && IsWalkable(met.Normal);
 
             // What is low enough to step on is none, and neither is a floor.
-            bool isWall = isMet && !isFloor && !IsWalkable(met.Normal)
+            bool isWall = isMet && !isFloor && (!KeepsGround || !IsWalkable(met.Normal))
                 && (!stood || TryFindMeeting(platform, Up * stepHeight, out _, out _, out _));
             SetFrameFilter(FrameFilter.None);
 
@@ -159,6 +160,7 @@ namespace ThanhDV.CharacterMovement
 
             if (isWall)
             {
+                AddContact(met);
                 StopAtPlatform(met.Normal, platformVelocity, deltaTime);
             }
             else
@@ -269,6 +271,7 @@ namespace ThanhDV.CharacterMovement
             sideVelocity = request.SideVelocity;
             fullVelocity = request.FullVelocity;
             intentBlocked = false;
+            contactCount = 0;
             snapped = settled = recovered = Vector3.zero;
             ForgetPlace();
         }
@@ -324,7 +327,7 @@ namespace ThanhDV.CharacterMovement
             }
 
             Vector3 carried = Position;
-            bool stands = FindGround(out _, out groundNormal) && !IsLeavingGround(resolvedVelocity, groundNormal);
+            bool stands = KeepsGround && FindGround(out _, out groundNormal) && !IsLeavingGround(resolvedVelocity, groundNormal);
 
             bool hasGivenWay = false;
             Vector3 before = Vector3.positiveInfinity;
@@ -400,6 +403,7 @@ namespace ThanhDV.CharacterMovement
                     {
                         lift = ceiling.Distance;
                         planes[planeCount++] = ceiling.Normal;
+                        AddContact(ceiling);
                     }
 
                     Position += Up * lift;
@@ -459,6 +463,7 @@ namespace ThanhDV.CharacterMovement
                 }
 
                 isMet = true;
+                AddContact(contact);
                 place += way * (contact.Distance / length);
                 Vector3 wayOut = GetWayOut(contact.Normal, stands);
                 to += wayOut * (Mathf.Max(0f, Vector3.Dot(place - to, contact.Normal)) / Vector3.Dot(wayOut, contact.Normal));
@@ -472,7 +477,7 @@ namespace ThanhDV.CharacterMovement
         {
             if (IsWalkable(normal))
             {
-                return Up;
+                return KeepsGround ? Up : normal;
             }
 
             Vector3 sideways = Vector3.ProjectOnPlane(normal, Up);
