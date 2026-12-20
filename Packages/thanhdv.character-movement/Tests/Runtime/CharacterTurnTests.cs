@@ -609,7 +609,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
             float overlap = 0f;
             bool isLifted = false;
-            yield return Run(40, _ => high.BeginPhase(new VelocityPhase(way, 4f, GravityMode.Ignore, false)), () =>
+            yield return Run(40, _ => high.BeginPhase(TestPhase.Endless(way, 4f, GravityMode.Ignore, false)), () =>
             {
                 overlap = Mathf.Max(overlap, GetOverlap(low, high));
 

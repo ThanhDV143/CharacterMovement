@@ -70,6 +70,10 @@ namespace ThanhDV.CharacterMovement
         private const int MaxLeanSteps = 64;
         private const int FinerLeanSteps = 4;
         private const int MaxSlideIterations = 6;
+
+        /// <summary>One more for the wall on the platform.</summary>
+        internal const int MaxPlanes = MaxSlideIterations + 1;
+
         private const int MaxStepAttempts = 3;
 
         /// <summary>How deep inside a wall an edge may lie and still count as flush with it. Only for rounding errors.</summary>
@@ -88,7 +92,7 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>The real <see cref="Up"/> while the character leans, see <see cref="LeanOver"/>.</summary>
         private Vector3 upright;
-        private readonly Vector3[] planes = new Vector3[MaxSlideIterations + 1];
+        private readonly Vector3[] planes = new Vector3[MaxPlanes];
         private readonly Vector3[] snapPlanes = new Vector3[MaxSlideIterations];
         private readonly Bank[] banks = new Bank[8];
         private readonly FloorPoint[] route = new FloorPoint[16];
@@ -108,8 +112,10 @@ namespace ThanhDV.CharacterMovement
         private Vector3 trackedIntent;
         private Vector3 resolvedVelocity;
         private Vector3 sideVelocity;
+        private Vector3 fullVelocity;
         private bool intentBlocked;
         private bool stopsOnContact;
+        private bool needsOwnWay;
         private bool grounded;
 
         /// <summary>The platform has gone down with it already, and the carry is yet to follow.</summary>
@@ -326,8 +332,10 @@ namespace ThanhDV.CharacterMovement
             trackedIntent = request.TrackedIntent.normalized;
             resolvedVelocity = request.SelfVelocity;
             sideVelocity = request.SideVelocity;
+            fullVelocity = request.FullVelocity;
             intentBlocked = false;
             stopsOnContact = request.StopsOnContact;
+            needsOwnWay = request.NeedsOwnWay;
             SetCarrier(request.Carrier);
             snapped = settled = recovered = Vector3.zero;
             intoStep = Vector3.zero;
@@ -340,6 +348,8 @@ namespace ThanhDV.CharacterMovement
             if (supported && !IsLeavingGround(resolvedVelocity, supportNormal))
             {
                 resolvedVelocity = RemoveDownward(resolvedVelocity);
+                sideVelocity = RemoveDownward(sideVelocity);
+                fullVelocity = fullVelocity == Vector3.zero ? Vector3.zero : RemoveDownward(fullVelocity);
             }
 
             // Not while rising: the simulation still needs the planes of this move then.
@@ -355,6 +365,7 @@ namespace ThanhDV.CharacterMovement
                 Wedged = !supported && !rising && !CanDescend(),
                 Crushed = crushed,
                 ResolvedSideVelocity = sideVelocity,
+                ResolvedFullVelocity = fullVelocity,
                 Snap = snapped,
                 Settling = settled,
                 Recovery = recovered,
@@ -411,6 +422,7 @@ namespace ThanhDV.CharacterMovement
                     Position = from;
                     resolvedVelocity = request.SelfVelocity;
                     sideVelocity = request.SideVelocity;
+                    fullVelocity = request.FullVelocity;
                     intentBlocked = false;
                     snapped = settled = intoStep = Vector3.zero;
                     carrierFilter = CarrierFilter.Mounted;
@@ -1086,10 +1098,75 @@ namespace ThanhDV.CharacterMovement
         internal Collider Shift(Vector3 displacement, Vector3 velocity, out Vector3 normal)
         {
             ForgetPlace();
-            trackedIntent = resolvedVelocity = sideVelocity = Vector3.zero;
+            trackedIntent = resolvedVelocity = sideVelocity = fullVelocity = Vector3.zero;
             MoveSubstep(velocity, displacement, 0f);
             Depenetrate(Vector3.zero);
             return FindSupport(out normal);
+        }
+
+        /// <summary>
+        /// What walls that the character touches here leave of a velocity that others have stopped already, so that neither turns
+        /// it back into the other. It stays where it is.
+        /// </summary>
+        /// <param name="stops">The directions away from those others. The walls are added behind them.</param>
+        internal Vector3 StopAtWalls(Vector3 velocity, Vector3 selfVelocity, Vector3[] stops, int count)
+        {
+            if (velocity.magnitude <= SpeedTolerance)
+            {
+                return velocity;
+            }
+
+            // To all sides: a wall that the velocity hardly goes into would be reached far ahead only, or may have ended by then.
+            Vector3 sideways = Vector3.Cross(Up, velocity);
+            sideways = (sideways.magnitude > PlaneTolerance * velocity.magnitude ? sideways : Spines.GetSideways(Up, Up)).normalized;
+            AddWalls(sideways, selfVelocity, stops, ref count);
+            AddWalls(-sideways, selfVelocity, stops, ref count);
+
+            if (!grounded)
+            {
+                Vector3 upward = Vector3.Cross(velocity, sideways).normalized;
+                AddWalls(upward, selfVelocity, stops, ref count);
+                AddWalls(-upward, selfVelocity, stops, ref count);
+            }
+
+            velocity = ClipToPlanes(velocity, stops, count);
+
+            while (velocity.magnitude > SpeedTolerance && AddWalls(velocity.normalized, selfVelocity, stops, ref count))
+            {
+                velocity = ClipToPlanes(velocity, stops, count);
+            }
+
+            return velocity;
+        }
+
+        /// <summary>Those that it touches in this direction.</summary>
+        /// <returns>Whether there was one that is not among the planes yet.</returns>
+        private bool AddWalls(Vector3 direction, Vector3 selfVelocity, Vector3[] stops, ref int count)
+        {
+            Vector3 place = Position;
+            int before = count;
+            ForgetPlace();
+            trackedIntent = resolvedVelocity = sideVelocity = fullVelocity = Vector3.zero;
+            MoveSubstep(selfVelocity, direction * ContactMargin, 0f, reach: GrazingReach);
+            Position = place;
+            ForgetPlace();
+
+            for (int i = 0; i < planeCount && count < stops.Length; i++)
+            {
+                bool isKnown = false;
+
+                for (int k = 0; k < count; k++)
+                {
+                    isKnown |= Vector3.Dot(stops[k], planes[i]) > 0.9999f;
+                }
+
+                if (!isKnown)
+                {
+                    stops[count++] = planes[i];
+                }
+            }
+
+            return count > before;
         }
 
         /// <summary>After the character was put somewhere else.</summary>
@@ -1120,7 +1197,7 @@ namespace ThanhDV.CharacterMovement
         /// Returns the normal of what is in the way on the platform, when the world stopped the character before it got there.
         /// Otherwise zero. See <see cref="StopAtMounted"/>.
         /// </summary>
-        private Vector3 MoveSubstep(Vector3 velocity, Vector3 carry, float substepTime, Vector3? placeAtEnd = null, Vector3 toComeBefore = default, Vector3 turnToCome = default)
+        private Vector3 MoveSubstep(Vector3 velocity, Vector3 carry, float substepTime, Vector3? placeAtEnd = null, Vector3 toComeBefore = default, Vector3 turnToCome = default, float? reach = null)
         {
             Vector3 met = Vector3.zero;
             Vector3 mountedPlane = Vector3.zero;
@@ -1159,7 +1236,7 @@ namespace ThanhDV.CharacterMovement
             {
                 // The wall only steers. What this tick really runs into is the bank itself.
                 Vector3 blocking = trackedIntent == Vector3.zero ? Vector3.zero : FindBankInTheWay(selfMove, carried);
-                bool isBlocked = Vector3.Dot(trackedIntent, blocking) < -ObstructionTolerance;
+                bool isBlocked = IsInTheWayOfIntent(blocking);
                 intentBlocked |= isBlocked;
 
                 // A dash that ends on contact and aims at the bank is there to reach it, not to be led past.
@@ -1180,6 +1257,11 @@ namespace ThanhDV.CharacterMovement
                     if (Vector3.Dot(sideVelocity, blocking) < 0f)
                     {
                         sideVelocity = Vector3.ProjectOnPlane(sideVelocity, blocking);
+                    }
+
+                    if (Vector3.Dot(fullVelocity, bankWall) < 0f)
+                    {
+                        fullVelocity = Vector3.ProjectOnPlane(fullVelocity, bankWall);
                     }
                 }
             }
@@ -1203,7 +1285,7 @@ namespace ThanhDV.CharacterMovement
                 float distance = remaining.magnitude;
                 Vector3 direction = distance > MinMove ? remaining / distance : Vector3.zero;
 
-                if (distance <= MinMove || !FindContact(Position, direction, distance, out Contact contact, grounded ? GrazingReach : Skin))
+                if (distance <= MinMove || !FindContact(Position, direction, distance, out Contact contact, reach ?? (grounded ? GrazingReach : Skin)))
                 {
                     Position += distance > MinMove ? remaining : Vector3.zero;
 
@@ -1300,7 +1382,7 @@ namespace ThanhDV.CharacterMovement
                         Position = landed;
                         settled += landed - before;
                         groundNormal = snapNormal;
-                        intentBlocked |= Vector3.Dot(trackedIntent, FlattenObstruction(bankNormal)) < -ObstructionTolerance;
+                        intentBlocked |= IsInTheWayOfIntent(FlattenObstruction(bankNormal));
                         ApplyGroundContact();
                     }
                     else
@@ -2375,6 +2457,7 @@ namespace ThanhDV.CharacterMovement
             // Upward too: where the ground rises at least as fast, that speed has no effect and must not linger.
             resolvedVelocity = Vector3.ProjectOnPlane(resolvedVelocity, Up);
             sideVelocity = Vector3.ProjectOnPlane(sideVelocity, Up);
+            fullVelocity = fullVelocity == Vector3.zero ? Vector3.zero : Vector3.ProjectOnPlane(fullVelocity, Up);
             ClipVelocities();
 
             // Walkable ground only obstructs an intent that points down into it, not one that can follow the slope.
@@ -2387,21 +2470,23 @@ namespace ThanhDV.CharacterMovement
         private void AddObstruction(Vector3 normal)
         {
             // A ceiling stops an upward intent, also where it acts as a wall for walking.
-            bool isCeilingAhead = Vector3.Dot(normal, Up) < 0f && Vector3.Dot(trackedIntent, Up) > ObstructionTolerance
-                && Vector3.Dot(trackedIntent, normal) < -ObstructionTolerance;
+            bool isCeilingAhead = Vector3.Dot(normal, Up) < 0f && Vector3.Dot(trackedIntent, Up) > ObstructionTolerance && IsInTheWayOfIntent(normal);
 
             if (grounded)
             {
                 normal = FlattenObstruction(normal);
             }
 
+            intentBlocked |= isCeilingAhead || IsInTheWayOfIntent(normal);
             planes[planeCount++] = normal;
             ClipVelocities();
+        }
 
-            if (isCeilingAhead || Vector3.Dot(trackedIntent, normal) < -ObstructionTolerance)
-            {
-                intentBlocked = true;
-            }
+        /// <summary>Ask before the velocity is clipped by it. What has turned the velocity before counts: one wall may lead into another.</summary>
+        private bool IsInTheWayOfIntent(Vector3 normal)
+        {
+            Vector3 velocity = fullVelocity == Vector3.zero ? resolvedVelocity : fullVelocity;
+            return Vector3.Dot(trackedIntent, normal) < -ObstructionTolerance && (!needsOwnWay || Vector3.Dot(velocity, normal) < -SpeedTolerance);
         }
 
         /// <summary>
@@ -2634,6 +2719,9 @@ namespace ThanhDV.CharacterMovement
 
         private void ClipVelocities()
         {
+            // In a short last tick of a phase a push may have turned the velocity round, but not this one.
+            fullVelocity = fullVelocity == Vector3.zero ? Vector3.zero : ClipToPlanes(fullVelocity);
+
             // The carry may have hit a surface that the velocity itself does not move into.
             if (IsAllowedByPlanes(resolvedVelocity, 0f))
             {

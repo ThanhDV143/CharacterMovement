@@ -92,6 +92,7 @@ namespace ThanhDV.CharacterMovement
             {
                 if (mover.IsThere)
                 {
+                    mover.EndTick();
                     mover.CommitPose();
                 }
             }

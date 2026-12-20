@@ -35,6 +35,8 @@ namespace ThanhDV.CharacterMovement
         private MovementSimulation simulation;
         private float jumpTimeLeft;
         private float airTime;
+        private bool isFrozen;
+        private bool canJump = true;
         private Collider contactSupport;
         private Vector3 contactNormal;
         private Vector3 lastStep;
@@ -52,6 +54,34 @@ namespace ThanhDV.CharacterMovement
         /// still works. Zero switches that off.
         /// </summary>
         [field: SerializeField, Min(0f)] public float JumpTolerance { get; set; } = 0.1f;
+
+        /// <summary>
+        /// Kept until changed. While false, calls of <see cref="Jump"/> are lost, and so is one from before that has not worked yet.
+        /// </summary>
+        public bool CanJump
+        {
+            get => canJump;
+            set
+            {
+                canJump = value;
+                jumpTimeLeft = value ? jumpTimeLeft : 0f;
+            }
+        }
+
+        /// <summary>
+        /// Kept until changed. While true, the character stays where it is, also in the air: it neither walks nor falls nor jumps,
+        /// and impulses, accelerations and calls of <see cref="Jump"/> are lost. Its platform and other characters still move it, and
+        /// the time of its phase goes on. Afterwards it is at rest.
+        /// </summary>
+        public bool Frozen
+        {
+            get => isFrozen;
+            set
+            {
+                isFrozen = value;
+                jumpTimeLeft = value ? 0f : jumpTimeLeft;
+            }
+        }
 
         /// <inheritdoc cref="MovementSimulation.Gravity"/>
         public Vector3 Gravity
@@ -75,7 +105,16 @@ namespace ThanhDV.CharacterMovement
 
         public Vector3 Velocity => simulation.SelfVelocity;
         public bool IsGrounded => simulation.IsGrounded;
+
+        /// <inheritdoc cref="MovementSimulation.ActivePhaseId"/>
+        public int ActivePhaseId => simulation.ActivePhaseId;
+
+        /// <inheritdoc cref="MovementSimulation.ActivePhase"/>
         public VelocityPhase ActivePhase => simulation.ActivePhase;
+
+        /// <inheritdoc cref="MovementSimulation.LastPhaseEnd"/>
+        public PhaseEnd LastPhaseEnd => simulation.LastPhaseEnd;
+
         public MovementResult LastResult { get; private set; }
 
         /// <summary>
@@ -142,6 +181,7 @@ namespace ThanhDV.CharacterMovement
         {
             MoverRunner.Remove(this);
             Contact.IsGone = true;
+            simulation.Stop(PhaseEndReason.Disabled);
         }
 
         /// <summary>False as well once it has been destroyed.</summary>
@@ -184,6 +224,7 @@ namespace ThanhDV.CharacterMovement
             {
                 Move = MoveInput,
                 Speed = MoveSpeed,
+                Frozen = isFrozen,
                 Jump = jumpTimeLeft > 0f,
                 JumpsLate = JumpTolerance > 0f && airTime < JumpTolerance + TimeTolerance,
             };
@@ -201,12 +242,19 @@ namespace ThanhDV.CharacterMovement
             PlatformVelocity = carried / Time.fixedDeltaTime;
             PlatformTurnSpeed = carry == null ? 0f : platform.GetTurnAround(motor.Up) / Time.fixedDeltaTime;
             Vector3 start = simulation.Position;
-            LastResult = simulation.Simulate(Time.fixedDeltaTime, input, carry, turn);
-            jumpTimeLeft = LastResult.Jumped ? 0f : jumpTimeLeft - Time.fixedDeltaTime;
-            airTime = LastResult.Jumped ? float.PositiveInfinity : airTime;
+            MovementResult result = simulation.Simulate(Time.fixedDeltaTime, input, carry, turn);
+            LastResult = result;
+            jumpTimeLeft = result.Jumped ? 0f : jumpTimeLeft - Time.fixedDeltaTime;
+            airTime = result.Jumped ? float.PositiveInfinity : airTime;
             Contact.Begin(start, simulation.Position, simulation.SelfVelocity * Time.fixedDeltaTime, motor.Up, carry == null && !motor.HasLostPlace);
-            contactSupport = LastResult.Support;
-            contactNormal = LastResult.SupportNormal;
+
+            if (simulation.IsPhaseDriving)
+            {
+                Contact.BeginPhase(simulation.SideVelocity * Time.fixedDeltaTime, simulation.FullVelocity * Time.fixedDeltaTime, simulation.PhaseIntent, simulation.IsGrounded);
+            }
+
+            contactSupport = result.Support;
+            contactNormal = result.SupportNormal;
         }
 
         internal bool IsInSameWorld(CharacterMover other)
@@ -271,7 +319,7 @@ namespace ThanhDV.CharacterMovement
             }
 
             GoBack();
-            Contact.SelfMove = Vector3.zero;
+            Contact.Stop();
             return true;
         }
 
@@ -320,15 +368,41 @@ namespace ThanhDV.CharacterMovement
             MovementResult result = LastResult;
             result.ActualDisplacement = Contact.WayInWorld;
             result.Crushed |= Contact.IsStuck;
-            Vector3 velocity = Contact.SelfMove / deltaTime;
 
-            if (simulation.IsGrounded && contactSupport != null)
+            // With their heads apart, as on a planet, two that meet on the ground would lift each other off it.
+            bool isHeldDown = simulation.IsGrounded && contactSupport != null;
+            simulation.EndContact(GetVelocity(Contact.SelfMove), contactSupport, contactNormal, ref result);
+
+            if (Contact.HasPhase)
             {
-                // With their heads apart, as on a planet, two that meet on the ground would lift each other off it.
-                velocity -= motor.Up * Mathf.Max(0f, Vector3.Dot(velocity, motor.Up));
+                simulation.EndContactOfPhase(StopAtWalls(Contact.SideMove), StopAtWalls(Contact.FullMove), Contact.Blocked / deltaTime, ref result);
             }
 
-            simulation.EndContact(velocity, contactSupport, contactNormal, ref result);
+            LastResult = result;
+
+            Vector3 GetVelocity(Vector3 move)
+            {
+                Vector3 velocity = move / deltaTime;
+                return isHeldDown ? velocity - motor.Up * Mathf.Max(0f, Vector3.Dot(velocity, motor.Up)) : velocity;
+            }
+
+            // The others may have turned it into a wall, also into one that it has slid along before.
+            Vector3 StopAtWalls(Vector3 move)
+            {
+                Vector3 velocity = GetVelocity(move);
+                return Contact.StopCount > 0 ? motor.StopAtWalls(velocity, simulation.SelfVelocity, Contact.Stops, Contact.StopCount) : velocity;
+            }
+        }
+
+        internal void EndTick()
+        {
+            if (!simulation.IsInTickOfPhase)
+            {
+                return;
+            }
+
+            MovementResult result = LastResult;
+            simulation.EndTick(ref result);
             LastResult = result;
         }
 
@@ -346,25 +420,49 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Jumps in the next tick if grounded then. See <see cref="JumpTolerance"/>.</summary>
         public void Jump()
         {
-            jumpTimeLeft = JumpTolerance + TimeTolerance;
+            jumpTimeLeft = canJump && !isFrozen ? JumpTolerance + TimeTolerance : 0f;
         }
 
         /// <inheritdoc cref="MovementSimulation.AddAcceleration"/>
         public void AddAcceleration(Vector3 acceleration)
         {
-            simulation.AddAcceleration(acceleration);
+            if (!isFrozen)
+            {
+                simulation.AddAcceleration(acceleration);
+            }
         }
 
         /// <inheritdoc cref="MovementSimulation.AddImpulse"/>
         public void AddImpulse(Vector3 velocityChange)
         {
-            simulation.AddImpulse(velocityChange);
+            if (!isFrozen)
+            {
+                simulation.AddImpulse(velocityChange);
+            }
         }
 
-        /// <inheritdoc cref="MovementSimulation.BeginPhase"/>
-        public void BeginPhase(VelocityPhase phase)
+        /// <inheritdoc cref="MovementSimulation.TryBeginPhase"/>
+        public bool TryBeginPhase(in VelocityPhase phase, uint kind, out int id)
         {
-            simulation.BeginPhase(phase);
+            return simulation.TryBeginPhase(phase, kind, out id);
+        }
+
+        /// <inheritdoc cref="MovementSimulation.UpdatePhase"/>
+        public bool UpdatePhase(int id, Vector3 direction, float speed)
+        {
+            return simulation.UpdatePhase(id, direction, speed);
+        }
+
+        /// <inheritdoc cref="MovementSimulation.TryCancelPhase"/>
+        public bool TryCancelPhase(uint kind)
+        {
+            return simulation.TryCancelPhase(kind);
+        }
+
+        /// <inheritdoc cref="MovementSimulation.EndPhase(int)"/>
+        public bool EndPhase(int id)
+        {
+            return simulation.EndPhase(id);
         }
 
         /// <summary>Moves the object's pivot without collision or interpolation and drops all motion.</summary>

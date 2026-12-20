@@ -119,7 +119,7 @@ namespace ThanhDV.CharacterMovement.Tests
         {
             if (speed > 7f)
             {
-                mover.BeginPhase(new VelocityPhase(direction, speed, GravityMode.Apply, false));
+                mover.BeginPhase(TestPhase.Endless(direction, speed, GravityMode.Apply, false));
             }
             else
             {
@@ -725,7 +725,7 @@ namespace ThanhDV.CharacterMovement.Tests
             yield return Run(movers, 1, tick =>
             {
                 Walk(movers[1], Vector3.forward, 18f);
-                movers[2].BeginPhase(new VelocityPhase(Vector3.right, 1f, GravityMode.Apply, false));
+                movers[2].BeginPhase(TestPhase.Endless(Vector3.right, 1f, GravityMode.Apply, false));
             }, new Watched());
             Assert.Greater(movers[2].LastResult.ActualDisplacement.x, 0.015f);
         }
@@ -791,7 +791,7 @@ namespace ThanhDV.CharacterMovement.Tests
         {
             CharacterMover[] movers = CreateMovers(false, Vector3.zero, Vector3.right * 0.81f);
             movers[0].ContactRule = movers[1].ContactRule = _ => CharacterContact.Push;
-            yield return Run(movers, 10, tick => movers[0].BeginPhase(new VelocityPhase(Vector3.right, 10f, GravityMode.Apply, false)), new Watched());
+            yield return Run(movers, 10, tick => movers[0].BeginPhase(TestPhase.Endless(Vector3.right, 10f, GravityMode.Apply, false)), new Watched());
             Assert.AreEqual(2f, GetPlace(movers[0]).x, 0.01f);
         }
 
@@ -906,12 +906,15 @@ namespace ThanhDV.CharacterMovement.Tests
             CreateFloor();
             CharacterMover[] movers = CreateMovers(false, Vector3.zero, Vector3.right * 0.81f);
             Vector3 target = Vector3.left * 10f;
+            int id = 0;
             movers[0].ContactRule = _ =>
             {
                 movers[0].Teleport(Origin + target);
                 return CharacterContact.Block;
             };
-            yield return Run(movers, 1, _ => Walk(movers[0], Vector3.right, 18f), new Watched());
+            yield return Run(movers, 1, _ => id = movers[0].BeginPhase(TestPhase.Endless(Vector3.right, 18f, GravityMode.Apply, true)), new Watched());
+            Assert.AreEqual(id, movers[0].LastPhaseEnd.Id);
+            Assert.AreEqual(PhaseEndReason.Teleported, movers[0].LastPhaseEnd.Reason);
             TestAssert.AreEqual(target, GetPlace(movers[0]), "target", 1e-3f);
             Assert.Less(movers[0].Velocity.magnitude, 1e-3f);
         }
@@ -975,14 +978,568 @@ namespace ThanhDV.CharacterMovement.Tests
             {
                 if (tick == 1)
                 {
-                    movers[0].BeginPhase(new VelocityPhase(Vector3.right, 18f, GravityMode.Ignore, true));
+                    movers[0].BeginPhase(TestPhase.Endless(Vector3.right, 18f, GravityMode.Ignore, true));
                 }
 
                 wasBlocked |= movers[0].LastResult.IntentBlocked;
             }, new Watched());
-            Assert.IsNull(movers[0].ActivePhase);
+            Assert.AreEqual(0, movers[0].ActivePhaseId);
             Assert.IsTrue(wasBlocked);
             Assert.AreEqual(2f - 2f * Radius, GetPlace(movers[0]).x, 3e-3f);
+        }
+
+        /// <summary>The end of a phase has to wait until everyone has found a place.</summary>
+        [UnityTest]
+        public IEnumerator Phase_EndsOnceAtACharacterThatBlocks([Values] bool passes, [Values] bool isReversed, [Values(0.2f, 0.08f)] float duration)
+        {
+            CreateFloor();
+            CharacterMover[] movers = CreateMovers(isReversed, Vector3.zero, new(2f, 0f, 0f));
+            movers[0].ContactRule = _ => passes ? CharacterContact.Pass : CharacterContact.Block;
+            int id = 0;
+            int lastTick = 0;
+            float start = 0f;
+            yield return Run(movers, 30, tick =>
+            {
+                if (tick == 1)
+                {
+                    start = GetPlace(movers[0]).x;
+                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.right, 18f, duration, 0f, endOnContact: true), 0, out id);
+                }
+
+                lastTick = movers[0].ActivePhaseId != 0 ? tick : lastTick;
+            }, new Watched());
+            Assert.AreEqual(id, movers[0].LastPhaseEnd.Id);
+            Assert.AreEqual(passes ? PhaseEndReason.Elapsed : PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+            Assert.AreEqual(passes ? Mathf.RoundToInt(duration / 0.02f) : 4, lastTick, "ticks");
+            Assert.AreEqual(passes ? 18f * duration : 2f - 2f * Radius, GetPlace(movers[0]).x - start, 3e-3f);
+            TestAssert.AreEqual(Vector3.zero, movers[0].Velocity, "velocity", 1e-3f);
+        }
+
+        /// <summary>At the other one at an angle of 45 degrees, as at a wall. They touch from the start.</summary>
+        [UnityTest]
+        public IEnumerator Phase_SlidesOffAnotherAsOffAWall([Values(0.01f, 0.02f)] float duration, [Values(0f, float.PositiveInfinity)] float exitSpeed,
+            [Values(0f, 6f)] float push)
+        {
+            CreateFloor();
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(0.5664f, 0f, 0.5664f));
+            Vector3 velocity = Vector3.zero;
+            yield return Run(movers, 2, tick =>
+            {
+                if (tick == 1)
+                {
+                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.right, 18f, duration, exitSpeed, endOnContact: true), 0, out int _);
+                    movers[0].AddImpulse(Vector3.forward * push);
+                }
+                else
+                {
+                    velocity = movers[0].Velocity;
+                }
+            }, new Watched());
+            Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+
+            // The push is turned aside on its own. What is left of the phase is the rest.
+            float left = -0.5f * push + (exitSpeed > 0f ? 9f : 0f);
+            TestAssert.AreEqual(new(left, 0f, -left), velocity, "velocity", 0.01f);
+        }
+
+        /// <summary>The way up to the other one has been gone when it gets there. It is no speed that is left, as at a wall. Nor is the speed of the other one.</summary>
+        [UnityTest]
+        public IEnumerator Phase_LeavesNothingTowardsTheOther_AlsoWhenThatOneGoesAway([Values(0.851f, 1.05f, 1.1607f)] float apart, [Values(0f, 4f)] float away,
+            [Values(4f, float.PositiveInfinity)] float exitSpeed)
+        {
+            CreateFloor();
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(apart, 0f, 0f));
+            Vector3 velocity = Vector3.zero;
+            yield return Run(movers, 2, tick =>
+            {
+                if (tick == 1)
+                {
+                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.right, 18f, apart < 1f ? 0.01f : 0.02f, exitSpeed, endOnContact: true), 0, out int _);
+
+                    if (away > 0f)
+                    {
+                        movers[1].BeginPhase(TestPhase.Endless(Vector3.right, away, GravityMode.Ignore, false));
+                    }
+                }
+                else
+                {
+                    velocity = movers[0].Velocity;
+                }
+            }, new Watched());
+            bool isReached = apart < 1.16f || away == 0f;
+            Assert.AreEqual(isReached ? PhaseEndReason.Contact : PhaseEndReason.Elapsed, movers[0].LastPhaseEnd.Reason);
+            TestAssert.AreEqual(Vector3.right * (isReached ? 0f : Mathf.Min(exitSpeed, 18f)), velocity, "velocity", 0.01f);
+        }
+
+        /// <summary>Something stops the other one within the tick. How far that one had got by then is no speed that is left.</summary>
+        [UnityTest]
+        public IEnumerator Phase_LeavesNothing_WhenTheOtherIsStopped(
+            [Values("pushed", "walking", "walking and pushed", "riding", "pushed into a third", "walking into a third", "walking and driven back by a third",
+                "walking and held up by a third", "walking against a third")] string how)
+        {
+            bool isPushed = how.Contains("pushed");
+            bool isRiding = how == "riding";
+            bool hasThird = how.Contains("third");
+            bool comesThird = how.Contains("back by") || how.Contains("held up") || how.Contains("against");
+            float start = comesThird ? 0.951f : isPushed ? 0.901f : 1.001f;
+            float room = how.Contains("back by") ? -0.04f : how.Contains("held up") ? 0.01f : how.Contains("against") ? 0.045f : isRiding ? 0.01f : how == "walking and pushed" ? 0.15f : isPushed ? 0.05f : 0.04f;
+            Vector3 place = new(start, 0f, 0f);
+            CharacterMover[] movers = hasThird ? CreateMovers(false, Vector3.zero, place, new(start + 0.801f + (comesThird && room > 0f ? 0.09f : Mathf.Abs(room)), 0f, 0f)) : CreateMovers(false, Vector3.zero, place);
+            MovingPlatform platform = null;
+
+            if (isRiding)
+            {
+                CreateBox(new(-1.5f, -0.5f, 0f), new(4f, 1f, 10f));
+                platform = CreateBox(new(2.6f, -0.5f, 0f), new(4f, 1f, 10f)).AddComponent<MovingPlatform>();
+            }
+            else
+            {
+                CreateFloor();
+            }
+
+            if (!hasThird)
+            {
+                CreateBox(new(start + Radius + KinematicMotor.Skin + room + 0.5f, 1.6f, 0f), new(1f, 3f, 10f));
+            }
+
+            movers[0].ContactRule = _ => isPushed ? CharacterContact.Push : CharacterContact.Block;
+            Vector3 velocity = Vector3.zero;
+            PhaseEndReason reason = PhaseEndReason.None;
+            yield return Run(movers, 3, tick =>
+            {
+                if (tick == 2)
+                {
+                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.right, 18f, 0.2f, float.PositiveInfinity, endOnContact: true), 0, out int _);
+                    platform?.MoveTo(Origin + new Vector3(2.64f, -0.5f, 0f), Quaternion.identity);
+
+                    if (comesThird)
+                    {
+                        movers[2].ContactRule = _ => how.Contains("against") ? CharacterContact.Block : CharacterContact.Push;
+                        movers[2].BeginPhase(TestPhase.Endless(Vector3.left, 4f, GravityMode.Ignore, false));
+                    }
+
+                    if (how.StartsWith("walking"))
+                    {
+                        movers[1].BeginPhase(TestPhase.Endless(Vector3.right, 4f, GravityMode.Ignore, false));
+                    }
+                }
+                else if (tick == 3)
+                {
+                    velocity = movers[0].Velocity;
+                    reason = movers[0].LastPhaseEnd.Reason;
+                    Assert.AreEqual(isRiding ? 2f : 0f, movers[1].PlatformVelocity.x, 1e-3f, "setup: platform");
+                    Assert.AreEqual(start + room, GetPlace(movers[1]).x, 2e-3f, "setup: stopped");
+                }
+            }, new Watched());
+            Assert.AreEqual(PhaseEndReason.Contact, reason);
+            TestAssert.AreEqual(Vector3.zero, velocity, "velocity", 0.01f);
+        }
+
+        /// <summary>The third one pushes at an angle. So the one that is hit still walks on along it, and yet comes back.</summary>
+        [UnityTest]
+        public IEnumerator Phase_LeavesNothing_WhenTheOtherIsPushedBackAtAnAngle()
+        {
+            CreateFloor();
+            CharacterMover[] movers = CreateMovers(false, new(0f, 0f, -0.027324f), new(0.951f, 0f, 0f), new(1.721184f, 0f, 0.4285f));
+            movers[2].ContactRule = _ => CharacterContact.Push;
+            float speed = 0f;
+            yield return Run(movers, 3, tick =>
+            {
+                if (tick == 2)
+                {
+                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.right, 18f, 0.2f, float.PositiveInfinity, endOnContact: true), 0, out int _);
+                    movers[1].BeginPhase(TestPhase.Endless(Vector3.right, 4f, GravityMode.Ignore, false));
+                    movers[2].BeginPhase(TestPhase.Endless(new(-0.866025f, 0f, -0.5f), 8f, GravityMode.Ignore, false));
+                }
+                else if (tick == 3)
+                {
+                    speed = Vector3.Dot(movers[0].Velocity, (GetPlace(movers[1]) - GetPlace(movers[0])).normalized);
+                    Assert.Less(GetPlace(movers[1]).x, 0.951f - 0.04f, "setup: pushed back");
+                    Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+                }
+            }, new Watched());
+            Assert.AreEqual(0f, speed, 0.01f);
+        }
+
+        /// <summary>The other one hovers lower beside the ledge, so the contact leans. The ground takes the way up, not the way ahead.</summary>
+        [UnityTest]
+        public IEnumerator Phase_LeavesNothing_WhenAContactThatLeansMeetsTheGround([Values(-1.16f, 1.16f)] float height, [Values(0f, 0.2f)] float aside)
+        {
+            CreateBox(new(-4.65f, -0.5f, 0f), new(10f, 1f, 10f));
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(0.84f, height, aside));
+            movers[1].Frozen = true;
+            Vector3 velocity = Vector3.zero;
+            yield return Run(movers, 3, tick =>
+            {
+                if (tick == 2)
+                {
+                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.right, 18f, 0.01f, float.PositiveInfinity, endOnContact: true), 0, out int _);
+                }
+                else if (tick == 3)
+                {
+                    velocity = movers[0].Velocity;
+                }
+            }, new Watched());
+            Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+            Vector3 towards = Vector3.ProjectOnPlane(GetPlace(movers[1]) - GetPlace(movers[0]), Vector3.up).normalized;
+            Assert.Less(Vector3.Dot(velocity, towards), 0.01f, $"towards it, of {velocity:F3}");
+            Assert.AreEqual(0f, velocity.y, 1e-3f);
+
+            // Where they touch, seen from above: 0.2 m aside, with 0.8 m less what the heights take between the middles.
+            Assert.AreEqual(18f * aside / Mathf.Sqrt(0.8f * 0.8f - 0.16f * 0.16f), velocity.magnitude, 0.05f, "along it");
+        }
+
+        /// <summary>It slides along the wall up to the other one, which would turn it back into the wall.</summary>
+        [UnityTest]
+        public IEnumerator Phase_LeavesNothingTowardsAWall_WhenItMeetsAnotherBesideIt([Values(0f, 1.6f)] float height, [Values(0f, 5f)] float altitude,
+            [Values(0.2f, 0.012528f)] float duration)
+        {
+            CreateFloor();
+            CreateBox(new(Radius + KinematicMotor.Skin + 0.5f, 5f, 0f), new(1f, 20f, 10f));
+
+            // Either way they touch after 180 mm.
+            float side = height == 0f ? 0.5664f : 0.3752f;
+            CharacterMover[] movers = CreateMovers(false, Vector3.up * altitude, new(-side, altitude + height, side + 0.18f));
+            movers[0].Frozen = altitude > 0f;
+            movers[1].Frozen = true;
+            Vector3 velocity = Vector3.zero;
+            Vector3 away = Vector3.zero;
+            yield return Run(movers, 3, tick =>
+            {
+                if (tick == 2)
+                {
+                    movers[0].Frozen = false;
+                    movers[0].TryBeginPhase(new VelocityPhase(new(0.6f, 0f, 0.8f), 18f, duration, float.PositiveInfinity, GravityMode.Ignore, EntryVelocity.Drop, endOnContact: true), 0, out int _);
+                }
+                else if (tick == 3)
+                {
+                    velocity = movers[0].Velocity;
+                    away = GetPlace(movers[0]) - GetPlace(movers[1]);
+                }
+            }, new Watched());
+            Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+
+            // Their spines are 1 m long.
+            away.y = altitude > 0f ? Mathf.Min(0f, away.y + 1f) : 0f;
+            Assert.AreEqual(0f, velocity.x, 0.01f, $"towards the wall, of {velocity:F3}");
+            Assert.Greater(Vector3.Dot(velocity, away.normalized), -0.01f, $"towards the other one, of {velocity:F3}");
+        }
+
+        /// <summary>The less the other one turns it aside, the farther ahead it would get to the wall, though that is in the skin already.</summary>
+        [UnityTest]
+        public IEnumerator Phase_LeavesNothingTowardsAWall_WhenItOnlyGlancesOffAnother([Values(0.06f, 0.02f, 0.005f)] float ahead, [Values(0f, 5f)] float altitude,
+            [Values(0f, 0.6f)] float lean)
+        {
+            yield return GlanceOffAnotherAtAWall(ahead, altitude, lean, 30f, new(10.8f, 0f, 14.4f));
+        }
+
+        /// <summary>The wall ends 42 mm ahead, so the way that the other one leaves leads past it.</summary>
+        [UnityTest]
+        public IEnumerator Phase_LeavesNothingTowardsAWall_WhenItGlancesOffAnotherNearItsEnd([Values(0.06f, 0.02f)] float ahead, [Values(0f, 5f)] float altitude,
+            [Values(0f, 0.6f)] float lean)
+        {
+            yield return GlanceOffAnotherAtAWall(ahead, altitude, lean, 0.33f, new(10.8f, 0f, 14.4f));
+        }
+
+        /// <summary>It has not touched the wall before.</summary>
+        [UnityTest]
+        public IEnumerator Phase_LeavesNothingTowardsAWall_WhenItGlancesOffAnotherAlongIt([Values(0.06f, 0.02f)] float ahead, [Values(0f, 5f)] float altitude,
+            [Values(0f, 0.6f)] float lean, [Values(0.33f, 30f)] float end)
+        {
+            yield return GlanceOffAnotherAtAWall(ahead, altitude, lean, end, Vector3.forward * 14.4f);
+        }
+
+        /// <summary>
+        /// The ceiling comes down to the right and is in the skin of the head already. One that does so by a few degrees only is
+        /// not seen, and the next tick keeps the character out of it like on any other move.
+        /// </summary>
+        [UnityTest]
+        public IEnumerator Phase_LeavesNothingTowardsACeiling_WhenItGlancesOffAnother([Values(10f, 30f)] float slope)
+        {
+            CreateFloor();
+            Quaternion rotation = Quaternion.Euler(0f, 0f, -slope);
+            CreateBox(Vector3.up * 1.4f + rotation * Vector3.up * (Radius + 0.00495f + 0.5f), new(4f, 1f, 60f)).transform.rotation = rotation;
+            Physics.SyncTransforms();
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(-0.799557f, 0f, 0.268060f));
+            movers[1].Frozen = true;
+            Vector3 velocity = Vector3.zero;
+            yield return Run(movers, 3, tick =>
+            {
+                if (tick == 2)
+                {
+                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.forward, 14.4f, 0.2f, float.PositiveInfinity, GravityMode.Ignore, EntryVelocity.Drop, endOnContact: true), 0, out int _);
+                }
+                else if (tick == 3)
+                {
+                    velocity = movers[0].Velocity;
+                }
+            }, new Watched());
+            Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+            Assert.Less(velocity.x, 0.01f, $"towards the ceiling, of {velocity:F3}");
+        }
+
+        /// <summary>The head clears the beam by a little more than the skin, so only a way up would meet its edge.</summary>
+        [UnityTest]
+        public IEnumerator Phase_KeepsItsWay_WhenItGlancesOffAnotherBesideABeam()
+        {
+            CreateFloor();
+            CreateBox(new(0.0131f + 1f, 1.8051f + 0.5f, 0f), new(2f, 1f, 60f));
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(-0.799557f, 0f, 0.268060f));
+            movers[1].Frozen = true;
+            Vector3 velocity = Vector3.zero;
+            yield return Run(movers, 3, tick =>
+            {
+                if (tick == 2)
+                {
+                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.forward, 14.4f, 0.2f, float.PositiveInfinity, GravityMode.Ignore, EntryVelocity.Drop, endOnContact: true), 0, out int _);
+                }
+                else if (tick == 3)
+                {
+                    velocity = movers[0].Velocity;
+                }
+            }, new Watched());
+            Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+            Assert.Greater(velocity.magnitude, 14.3f, $"{velocity:F3}");
+        }
+
+        private IEnumerator GlanceOffAnotherAtAWall(float ahead, float altitude, float lean, float end, Vector3 drive)
+        {
+            CreateFloor();
+            CreateBox(new(Radius + KinematicMotor.Skin + 5f, 5f, end - 30f), new(10f, 20f, 60f));
+            float height = lean == 0f ? 0f : 1f + lean * 0.801f;
+            float flat = 0.801f * Mathf.Sqrt(1f - lean * lean);
+            CharacterMover[] movers = CreateMovers(false, Vector3.up * altitude, new(-flat * Mathf.Sqrt(1f - ahead * ahead), altitude + height, flat * ahead + 0.22f));
+            movers[0].Frozen = altitude > 0f;
+            movers[1].Frozen = true;
+            Vector3 velocity = Vector3.zero;
+            Vector3 away = Vector3.zero;
+            yield return Run(movers, 3, tick =>
+            {
+                if (tick == 2)
+                {
+                    movers[0].Frozen = false;
+                    movers[0].TryBeginPhase(new VelocityPhase(drive, drive.magnitude, 0.2f, float.PositiveInfinity, GravityMode.Ignore, EntryVelocity.Drop, endOnContact: true), 0, out int _);
+                }
+                else if (tick == 3)
+                {
+                    velocity = movers[0].Velocity;
+                    away = GetPlace(movers[0]) - GetPlace(movers[1]);
+                }
+            }, new Watched());
+            Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+            Assert.Less(velocity.magnitude, 14.3999f, "setup: the other one has stopped some of it");
+            Assert.Less(velocity.x, 0.01f, $"towards the wall, of {velocity:F3}");
+            away.y = altitude > 0f ? Mathf.Min(0f, away.y + 1f) : 0f;
+            Assert.Greater(Vector3.Dot(velocity, away.normalized), -0.01f, $"towards the other one, of {velocity:F3}");
+        }
+
+        [UnityTest]
+        public IEnumerator Phase_LeavesNoGarbage_WhenItGlancesOffAnotherAtAWall()
+        {
+            CreateFloor();
+            CreateBox(new(Radius + KinematicMotor.Skin + 5f, 5f, 0f), new(10f, 20f, 60f));
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(-0.799557f, 0f, 0.268060f));
+
+            // Farther ahead than it gets. More than a cast has room for at first.
+            for (int i = 0; i < 16; i++)
+            {
+                CreateBox(new(0f, 0.9f, 1.25f + 0.25f * i), Vector3.one * 0.05f);
+            }
+
+            yield return Run(movers, 2, _ => { }, new Watched());
+            movers[0].TryBeginPhase(new VelocityPhase(new(0.6f, 0f, 0.8f), 18f, 0.2f, float.PositiveInfinity, GravityMode.Ignore, EntryVelocity.Drop, endOnContact: true), 0, out int _);
+            Assert.That(CreateTick(), new NUnit.Framework.Constraints.NotConstraint(new AllocatingGCMemoryConstraint()));
+            Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+            Assert.AreEqual(0f, movers[0].Velocity.magnitude, 0.01f, "setup: the other one was in the way, too");
+        }
+
+        /// <summary>One tick of all movers, whenever it is called.</summary>
+        private static TestDelegate CreateTick()
+        {
+            System.Reflection.MethodInfo method = typeof(MoverRunner).GetMethod("FixedUpdate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            return (TestDelegate)method.CreateDelegate(typeof(TestDelegate), Object.FindObjectOfType(typeof(MoverRunner)));
+        }
+
+        /// <summary>The wall has ended by then, so it is not in the way of where the other one turns it.</summary>
+        [UnityTest]
+        public IEnumerator Phase_IsTurnedByAnother_BehindTheEndOfAWall()
+        {
+            CreateFloor();
+            CreateBox(new(Radius + KinematicMotor.Skin + 0.5f, 1f, -5f), new(1f, 3f, 10f));
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(-0.5664f, 0f, 1.0664f));
+            Vector3 velocity = Vector3.zero;
+            yield return Run(movers, 3, tick =>
+            {
+                if (tick == 2)
+                {
+                    movers[0].TryBeginPhase(new VelocityPhase(new(0.6f, 0f, 0.8f), 40f, 0.2f, float.PositiveInfinity, endOnContact: true), 0, out int _);
+                }
+                else if (tick == 3)
+                {
+                    velocity = movers[0].Velocity;
+                }
+            }, new Watched());
+            Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+            Assert.Greater(velocity.x, 15f);
+            Assert.AreEqual(0f, velocity.y, 1e-3f);
+        }
+
+        [UnityTest]
+        public IEnumerator Phase_LeavesNothing_InAGapThatIsTooNarrow([Values(0.45f, 0.69f)] float aside)
+        {
+            CreateFloor();
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(0.6f, 0f, aside), new(0.6f, 0f, -aside));
+            Vector3 velocity = Vector3.one;
+            yield return Run(movers, 3, tick =>
+            {
+                if (tick == 2)
+                {
+                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.right, 18f, 0.2f, float.PositiveInfinity, endOnContact: true), 0, out int _);
+                }
+                else if (tick == 3)
+                {
+                    velocity = movers[0].Velocity;
+                }
+            }, new Watched());
+            Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+
+            foreach (int i in new[] { 1, 2 })
+            {
+                Assert.Less(Vector3.Dot(velocity, (GetPlace(movers[i]) - GetPlace(movers[0])).normalized), 0.05f, $"towards {i}, of {velocity:F3}");
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator PhaseWithoutSpeed_DoesNotEnd_WhenAPushDrivesItIntoAnother()
+        {
+            CreateFloor();
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(0.5664f, 0f, 0.5664f));
+            int id = 0;
+            yield return Run(movers, 3, tick =>
+            {
+                if (tick == 1)
+                {
+                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.right, 0f, float.PositiveInfinity, 0f, endOnContact: true), 0, out id);
+                    movers[0].AddImpulse(Vector3.forward * 6f);
+                }
+            }, new Watched());
+            Assert.Less(GetPlace(movers[0]).x, -0.01f, "setup: turned aside");
+            Assert.AreEqual(id, movers[0].ActivePhaseId);
+        }
+
+        /// <summary>Turned aside by the other one, as by a wall: it is still the phase's own motion.</summary>
+        [UnityTest]
+        public IEnumerator Phase_ThatMeetsAnotherOffCenter_LeavesNothing([Values] bool endsOnContact)
+        {
+            CreateFloor();
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(1f, 0f, 0.3f));
+            bool wasTurned = false;
+            float speed = 0f;
+            yield return Run(movers, 12, tick =>
+            {
+                if (tick == 1)
+                {
+                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.right, 18f, 0.2f, 0f, endOnContact: endsOnContact), 0, out int _);
+                }
+
+                wasTurned |= movers[0].LastResult.ActualDisplacement.z < -0.01f;
+                speed = Mathf.Max(speed, movers[0].Velocity.magnitude);
+            }, new Watched());
+            Assert.IsTrue(wasTurned, "setup");
+            Assert.LessOrEqual(speed, 18.01f);
+            Assert.AreEqual(endsOnContact ? PhaseEndReason.Contact : PhaseEndReason.Elapsed, movers[0].LastPhaseEnd.Reason);
+            TestAssert.AreEqual(Vector3.zero, movers[0].Velocity, "velocity", 1e-3f);
+        }
+
+        /// <summary>The others have only a copy of its velocity by then. The speed of the phase must not come back with it.</summary>
+        [UnityTest]
+        public IEnumerator Phase_EndedByTheRule_LeavesNothing([Values] bool isReplaced, [Values] bool byTheOther)
+        {
+            CreateFloor();
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(1.1f, 0f, 0f));
+            int asked = 0;
+            movers[byTheOther ? 1 : 0].ContactRule = _ =>
+            {
+                if (asked++ == 0)
+                {
+                    Assert.IsTrue(isReplaced
+                        ? movers[0].TryBeginPhase(new VelocityPhase(Vector3.forward, 2f, float.PositiveInfinity, 0f), 1, out int _)
+                        : movers[0].TryCancelPhase(1));
+                }
+
+                return CharacterContact.Block;
+            };
+            Vector3 velocity = Vector3.zero;
+            yield return Run(movers, 2, tick =>
+            {
+                if (tick == 1)
+                {
+                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.right, 18f, 0.2f, 0f, canceledBy: 1), 0, out int _);
+                }
+                else
+                {
+                    velocity = movers[0].Velocity;
+                }
+            }, new Watched());
+            Assert.Greater(asked, 0, "setup: they have met");
+            TestAssert.AreEqual(Vector3.zero, velocity, "at the end of the tick", 1e-3f);
+            TestAssert.AreEqual(isReplaced ? Vector3.forward * 2f : Vector3.zero, movers[0].Velocity, "in the next one", 1e-3f);
+            Assert.AreEqual(isReplaced ? PhaseEndReason.Replaced : PhaseEndReason.Canceled, movers[0].LastPhaseEnd.Reason);
+        }
+
+        [UnityTest]
+        public IEnumerator Frozen_IsStillPushed_AndStaysAtRest([Values] bool isInTheAir)
+        {
+            CreateFloor();
+            Vector3 height = Vector3.up * (isInTheAir ? 2f : 0f);
+            CharacterMover[] movers = CreateMovers(false, height, height + Vector3.right);
+            movers[0].ContactRule = _ => CharacterContact.Push;
+            movers[1].Frozen = true;
+            float start = 0f;
+            Watched watched = new();
+            yield return Run(movers, 30, tick =>
+            {
+                if (tick == 2)
+                {
+                    start = GetPlace(movers[1]).y;
+                    movers[0].BeginPhase(TestPhase.Endless(Vector3.right, 4f, GravityMode.Ignore, false));
+                }
+
+                Assert.AreEqual(Vector3.zero, movers[1].Velocity);
+            }, watched);
+            Assert.Less(watched.Overlap, 1e-3f);
+            Assert.Greater(GetPlace(movers[1]).x, 2f);
+            Assert.AreEqual(start, GetPlace(movers[1]).y, 2e-3f);
+            movers[0].gameObject.SetActive(false);
+            Vector3 place = GetPlace(movers[1]);
+            movers[1].Frozen = false;
+            yield return new WaitForFixedUpdate();
+            yield return new WaitForFixedUpdate();
+            TestAssert.AreEqual(Vector3.zero, Vector3.ProjectOnPlane(GetPlace(movers[1]) - place, Vector3.up), "afterwards");
+        }
+
+        [UnityTest]
+        public IEnumerator Phase_GoesOn_WhenItIsOnlyPushedAside()
+        {
+            CreateFloor();
+            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(0f, 0f, -0.9f));
+            movers[1].ContactRule = _ => CharacterContact.Push;
+            int id = 0;
+            Vector3 end = Vector3.zero;
+            yield return Run(movers, 12, tick =>
+            {
+                end = tick == 11 ? GetPlace(movers[0]) : end;
+
+                if (tick == 1)
+                {
+                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.right, 6f, 0.2f, 0f, endOnContact: true), 0, out id);
+                    movers[1].BeginPhase(TestPhase.Endless(new(6f, 0f, 8f), 10f, GravityMode.Apply, false));
+                }
+            }, new Watched());
+            Assert.AreEqual(id, movers[0].LastPhaseEnd.Id);
+            Assert.AreEqual(PhaseEndReason.Elapsed, movers[0].LastPhaseEnd.Reason);
+            Assert.AreEqual(1.2f, end.x, 1e-3f);
+            Assert.Greater(end.z, 0.1f, "setup: pushed");
         }
 
         /// <summary>Nobody stands on a head for good.</summary>

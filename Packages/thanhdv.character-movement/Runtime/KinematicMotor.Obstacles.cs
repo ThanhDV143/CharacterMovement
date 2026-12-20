@@ -218,27 +218,41 @@ namespace ThanhDV.CharacterMovement
         private void StopAtPlatform(Vector3 normal, Vector3 platformVelocity, float deltaTime)
         {
             Vector3 before = resolvedVelocity;
+            Vector3 sideBefore = sideVelocity;
+            Vector3 fullBefore = fullVelocity;
             AddObstruction(normal);
-            Vector3 lost = before - resolvedVelocity;
-            float into = -Vector3.Dot(lost.normalized, normal);
 
             // Not quite as fast, or rounding errors would let it run into the platform and stop after all.
             float away = -Vector3.Dot(platformVelocity, normal) - ContactMargin / deltaTime;
+            resolvedVelocity = KeepUp(before, resolvedVelocity, normal, away);
+            sideVelocity = KeepUp(sideBefore, sideVelocity, normal, away);
+            fullVelocity = KeepUp(fullBefore, fullVelocity, normal, away);
+        }
 
-            if (into > 0f && away > 0f)
-            {
-                resolvedVelocity += lost.normalized * Mathf.Min(lost.magnitude, away / into);
-            }
+        private static Vector3 KeepUp(Vector3 before, Vector3 velocity, Vector3 normal, float away)
+        {
+            Vector3 lost = before - velocity;
+            float into = -Vector3.Dot(lost.normalized, normal);
+            return into > 0f && away > 0f ? velocity + lost.normalized * Mathf.Min(lost.magnitude, away / into) : velocity;
         }
 
         /// <summary>The fall ends there, except for what it takes to stay on a surface that goes down below the character.</summary>
         private void LandOnPlatform(Vector3 normal, Vector3 platformVelocity)
         {
             float fall = Vector3.Dot(resolvedVelocity, Up);
+            float sideFall = Vector3.Dot(sideVelocity, Up);
+            float fullFall = Vector3.Dot(fullVelocity, Up);
             groundNormal = normal;
             ApplyGroundContact();
-            float sink = Vector3.Dot(platformVelocity - resolvedVelocity, normal) / Vector3.Dot(normal, Up);
-            resolvedVelocity += Up * Mathf.Min(0f, Mathf.Max(fall, sink));
+            resolvedVelocity = Sink(resolvedVelocity, fall, normal, platformVelocity);
+            sideVelocity = Sink(sideVelocity, sideFall, normal, platformVelocity);
+            fullVelocity = Sink(fullVelocity, fullFall, normal, platformVelocity);
+        }
+
+        private Vector3 Sink(Vector3 velocity, float fall, Vector3 normal, Vector3 platformVelocity)
+        {
+            float sink = Vector3.Dot(platformVelocity - velocity, normal) / Vector3.Dot(normal, Up);
+            return velocity + Up * Mathf.Min(0f, Mathf.Max(fall, sink));
         }
 
         /// <summary>As if the platforms that come by were not there. Their filter stays set.</summary>
@@ -253,6 +267,7 @@ namespace ThanhDV.CharacterMovement
             Position = start;
             resolvedVelocity = request.SelfVelocity;
             sideVelocity = request.SideVelocity;
+            fullVelocity = request.FullVelocity;
             intentBlocked = false;
             snapped = settled = recovered = Vector3.zero;
             ForgetPlace();
@@ -299,11 +314,12 @@ namespace ThanhDV.CharacterMovement
 
             if (carry != null && carry.Length > 0)
             {
-                trackedIntent = resolvedVelocity = sideVelocity = Vector3.zero;
+                trackedIntent = resolvedVelocity = sideVelocity = fullVelocity = Vector3.zero;
                 isFree = TryMoveAlong(new MovementRequest { CarryDisplacements = carry, Carrier = request.Carrier, CarrierTurn = request.CarrierTurn }, deltaTime);
                 trackedIntent = request.TrackedIntent.normalized;
                 resolvedVelocity = request.SelfVelocity;
                 sideVelocity = request.SideVelocity;
+                fullVelocity = request.FullVelocity;
                 intentBlocked = false;
             }
 

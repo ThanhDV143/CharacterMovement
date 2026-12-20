@@ -160,7 +160,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
                     if (count > walkFrom && ride.Speed > 0f)
                     {
-                        ride.Mover.BeginPhase(new VelocityPhase((isDeckUp ? turn : world) * ride.Way, ride.Speed, GravityMode.Apply, false));
+                        ride.Mover.BeginPhase(TestPhase.Endless((isDeckUp ? turn : world) * ride.Way, ride.Speed, GravityMode.Apply, false));
                     }
                 }
             };
@@ -240,6 +240,28 @@ namespace ThanhDV.CharacterMovement.Tests
             }
 
             return At((low + high) * 0.5f);
+        }
+
+        [UnityTest]
+        public IEnumerator Frozen_RidesLikeOneThatStands([Values] bool turnsAlong, [Values(0f, 1f)] float pitch)
+        {
+            isDeckUp = turnsAlong;
+            List<Ride> rides = new();
+
+            for (int i = 0; i < 2; i++)
+            {
+                // Up to 20 degrees per second.
+                rides.Add(new Ride { Axis = new(pitch, 0f, 1f), Angle = time => 10f * Mathf.Sin(2f * time), Start = new(3f, 0f, 2f), Origin = new(0f, 0f, 40f * i) });
+            }
+
+            yield return Run(rides, 3f, ride =>
+            {
+                ride.Mover.Frozen = ride == rides[1];
+                ride.Mover.MoveInput = ride.Mover.Frozen ? new(1f, 0f, 1f) : Vector3.zero;
+                Assert.AreEqual(Vector3.zero, ride.Mover.Frozen && ride.Path.Count > 1 ? ride.Mover.Velocity : Vector3.zero);
+            });
+
+            Assert.Less(rides[0].Path.Zip(rides[1].Path, (a, b) => (a - b).magnitude).Max(), 2e-3f);
         }
 
         /// <summary>
@@ -342,7 +364,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
                 Vector3 walk = new(0.2f, 0f, 0.4f);
                 platform.MoveTo(Vector3.right * 0.4f, Quaternion.Euler(run * pitch, 0f, 0f));
-                mover.BeginPhase(new VelocityPhase(walk.normalized, walk.magnitude / Time.fixedDeltaTime, GravityMode.Apply, false));
+                mover.BeginPhase(TestPhase.Endless(walk.normalized, walk.magnitude / Time.fixedDeltaTime, GravityMode.Apply, false));
                 yield return new WaitForFixedUpdate();
                 reached[run] = mover.GetComponent<Rigidbody>().position;
                 DestroyAll();
@@ -424,7 +446,7 @@ namespace ThanhDV.CharacterMovement.Tests
                 Assert.IsTrue(mover.IsGrounded, "setup");
 
                 Vector3 walk = corner.Walk;
-                mover.BeginPhase(new VelocityPhase(walk.normalized, walk.magnitude / 0.02f, GravityMode.Apply, false));
+                mover.BeginPhase(TestPhase.Endless(walk.normalized, walk.magnitude / 0.02f, GravityMode.Apply, false));
 
                 for (int i = 1; i <= count; i++)
                 {

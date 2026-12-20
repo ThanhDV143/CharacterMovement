@@ -32,6 +32,7 @@ namespace ThanhDV.CharacterMovement
         public bool Crushed { get; internal set; }
 
         internal Vector3 ResolvedSideVelocity { get; set; }
+        internal Vector3 ResolvedFullVelocity { get; set; }
 
         /// <summary>What of the displacement only kept the character on the ground. Vertical.</summary>
         internal Vector3 Snap { get; set; }

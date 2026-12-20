@@ -8,15 +8,34 @@ namespace ThanhDV.CharacterMovement
     {
         private const float SpeedTolerance = KinematicMotor.SpeedTolerance;
 
+        // For durations that are whole ticks but for rounding.
+        private const float PhaseTimeTolerance = 1e-5f;
+
         private readonly KinematicMotor motor;
         private readonly LocomotionSettings locomotion;
         private Vector3 gravity;
         private Vector3 pendingAcceleration;
         private Vector3 pendingImpulse;
 
-        // Velocity beside the active phase's axis. Kept apart from SelfVelocity: what a surface turned aside of the phase
+        private VelocityPhase activePhase;
+        private int lastPhaseId;
+        private double phaseTimeLeft;
+
+        // The active phase, from its first tick on. Until then it has not changed anything.
+        private bool isPhaseDriving;
+
+        // A phase that is ended while the others still move waits here for the end of the tick, because they may stop what it has begun.
+        private VelocityPhase leavingPhase;
+
+        // The part of SelfVelocity that does not come from the active phase. Kept apart: what a surface turned aside of the phase
         // itself would otherwise be added on top of the phase again every tick.
         private Vector3 sideVelocity;
+
+        // SelfVelocity, had the last tick of the phase not been slower to end in time.
+        private Vector3 fullVelocity;
+
+        // A push was stronger than the phase in this tick. What is left of it is not the phase's own motion.
+        private bool isThrownBack;
 
         // Slope that the character jumped off and still rises from. Up when there is none.
         private Vector3 jumpedOffNormal;
@@ -34,7 +53,16 @@ namespace ThanhDV.CharacterMovement
         private float? lastGroundSpeed;
 
         public Vector3 SelfVelocity { get; private set; }
-        public VelocityPhase ActivePhase { get; private set; }
+
+        /// <summary>Zero when there is none. Never used twice by the same character.</summary>
+        public int ActivePhaseId { get; private set; }
+
+        /// <summary>Only meaningful while <see cref="ActivePhaseId"/> is not zero.</summary>
+        public VelocityPhase ActivePhase => activePhase;
+
+        /// <summary>The latest one only. A phase that ends by itself does so at the end of a tick.</summary>
+        public PhaseEnd LastPhaseEnd { get; private set; }
+
         public Vector3 Position => motor.Position;
 
         /// <summary>The axis of the capsule. Independent of gravity. See <see cref="Turn"/>.</summary>
@@ -56,6 +84,18 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Supported at the end of the last tick and not moving up. Still true when that ground has been destroyed since.</summary>
         public bool IsGrounded => Support is not null && !IsRising;
 
+        internal bool IsPhaseDriving => isPhaseDriving;
+
+        /// <summary>A phase has moved it in this tick, and the others still move. Then <see cref="EndTick"/> is needed.</summary>
+        internal bool IsInTickOfPhase { get; private set; }
+
+        /// <summary>Where the active phase wants to go. Nowhere without any speed.</summary>
+        internal Vector3 PhaseIntent => activePhase.Speed > 0f ? activePhase.Direction : Vector3.zero;
+
+        /// <summary>See <see cref="MovementRequest.SideVelocity"/> and <see cref="MovementRequest.FullVelocity"/>. While a phase drives.</summary>
+        internal Vector3 SideVelocity => sideVelocity;
+        internal Vector3 FullVelocity => fullVelocity;
+
         private bool IsRising => Vector3.Dot(SelfVelocity, motor.Up) > SpeedTolerance;
 
         public MovementSimulation(KinematicMotor motor, Vector3 gravity, LocomotionSettings locomotion = null)
@@ -65,10 +105,107 @@ namespace ThanhDV.CharacterMovement
             this.locomotion = locomotion ?? new LocomotionSettings();
         }
 
-        public void BeginPhase(VelocityPhase phase)
+        /// <summary>
+        /// Begins in the next tick and takes the place of the phase that is active, if that one can be canceled by this kind of
+        /// request. Otherwise nothing changes. Requests count in the order in which they are made.
+        /// </summary>
+        /// <param name="kind">The bits that <see cref="VelocityPhase.CanceledBy"/> of the active phase is compared with.</param>
+        /// <param name="id">Of the new phase, or zero.</param>
+        public bool TryBeginPhase(in VelocityPhase phase, uint kind, out int id)
         {
-            ActivePhase = phase;
-            sideVelocity = phase == null ? Vector3.zero : Vector3.ProjectOnPlane(SelfVelocity, phase.Direction);
+            if (phase.Direction == Vector3.zero)
+            {
+                throw new ArgumentException("Use the constructor with parameters.", nameof(phase));
+            }
+
+            id = 0;
+
+            if (!CanCancelPhase(kind))
+            {
+                return false;
+            }
+
+            EndPhase(PhaseEndReason.Replaced);
+            activePhase = phase;
+            phaseTimeLeft = phase.Duration;
+            isPhaseDriving = false;
+            ActivePhaseId = id = ++lastPhaseId;
+            return true;
+        }
+
+        /// <summary>
+        /// Gives that phase another direction and speed from the next tick on, for example to chase a target or to follow a speed
+        /// curve. Its time goes on, and what it has not written itself is kept.
+        /// </summary>
+        /// <returns>False if it is not active any more.</returns>
+        public bool UpdatePhase(int id, Vector3 direction, float speed)
+        {
+            if (ActivePhaseId == 0 || ActivePhaseId != id)
+            {
+                return false;
+            }
+
+            activePhase = activePhase.With(direction, speed);
+            return true;
+        }
+
+        /// <summary>Ends the active phase if it can be canceled by this kind of request.</summary>
+        /// <returns>True if none is active now, also when there was none.</returns>
+        public bool TryCancelPhase(uint kind)
+        {
+            if (!CanCancelPhase(kind))
+            {
+                return false;
+            }
+
+            EndPhase(PhaseEndReason.Canceled);
+            return true;
+        }
+
+        /// <summary>Ends that phase, whatever may cancel it. False if it is not active any more.</summary>
+        public bool EndPhase(int id)
+        {
+            if (ActivePhaseId == 0 || ActivePhaseId != id)
+            {
+                return false;
+            }
+
+            EndPhase(PhaseEndReason.Canceled);
+            return true;
+        }
+
+        private bool CanCancelPhase(uint kind)
+        {
+            return ActivePhaseId == 0 || (activePhase.CanceledBy & kind) != 0;
+        }
+
+        private void EndPhase(PhaseEndReason reason)
+        {
+            if (ActivePhaseId == 0)
+            {
+                return;
+            }
+
+            if (isPhaseDriving && IsInTickOfPhase)
+            {
+                leavingPhase = activePhase;
+            }
+            else if (isPhaseDriving)
+            {
+                LeavePhase(activePhase);
+            }
+
+            LastPhaseEnd = new PhaseEnd(ActivePhaseId, reason);
+            ActivePhaseId = 0;
+            activePhase = default;
+            isPhaseDriving = false;
+        }
+
+        /// <summary>What a surface has turned aside is the phase's own motion as well, and so counts for its exit speed.</summary>
+        private void LeavePhase(in VelocityPhase phase)
+        {
+            SelfVelocity = isThrownBack ? fullVelocity : sideVelocity + Vector3.ClampMagnitude(fullVelocity - sideVelocity, phase.ExitSpeed);
+            hasTurned = false;
         }
 
         /// <summary>Applies during the next tick only. Call every tick for a lasting effect such as wind.</summary>
@@ -88,10 +225,18 @@ namespace ThanhDV.CharacterMovement
         public void Teleport(Vector3 position, Vector3 up = default)
         {
             motor.Teleport(position, up);
+            Stop(PhaseEndReason.Teleported);
+        }
+
+        /// <summary>Drops all motion, also what is still to come.</summary>
+        internal void Stop(PhaseEndReason reason)
+        {
+            EndPhase(reason);
+            leavingPhase = default;
+            IsInTickOfPhase = false;
             jumpedOffNormal = lastGroundNormal = Vector3.zero;
             hasTurned = false;
             SelfVelocity = Vector3.zero;
-            ActivePhase = null;
             Support = null;
             lastGroundSpeed = null;
             pendingAcceleration = Vector3.zero;
@@ -115,8 +260,10 @@ namespace ThanhDV.CharacterMovement
                 // On the ground the velocity is horizontal and the motor adds the climb. Horizontal will be something else now.
                 stoodBeforeTurn = IsGrounded;
                 lastGroundNormal = stoodBeforeTurn ? supportNormal : lastGroundNormal;
-                velocityBeforeTurn = stoodBeforeTurn && ActivePhase == null ? SelfVelocity + motor.Up * GetClimbSpeed(SelfVelocity, supportNormal) : SelfVelocity;
+                velocityBeforeTurn = stoodBeforeTurn && !isPhaseDriving ? SelfVelocity + motor.Up * GetClimbSpeed(SelfVelocity, supportNormal) : SelfVelocity;
             }
+
+            Vector3 oldUp = motor.Up;
 
             if (motor.Turn(up, IsGrounded) == TurnResult.Blocked)
             {
@@ -124,22 +271,45 @@ namespace ThanhDV.CharacterMovement
             }
 
             hasTurned = true;
+
+            if (stoodBeforeTurn && activePhase.TurnsWithUp)
+            {
+                TurnPhase(Spines.GetTurn(oldUp, motor.Up));
+            }
+
             Support = motor.FindSupportHere(out supportNormal);
-            bool isHeld = stoodBeforeTurn && ActivePhase == null && Support is not null && !motor.IsLeavingGround(velocityBeforeTurn, supportNormal);
+            bool isHeld = stoodBeforeTurn && !isPhaseDriving && Support is not null && !motor.IsLeavingGround(velocityBeforeTurn, supportNormal);
             SelfVelocity = isHeld ? Vector3.ProjectOnPlane(velocityBeforeTurn, motor.Up) : velocityBeforeTurn;
             return TurnResult.Turned;
         }
 
-        public MovementResult Simulate(float deltaTime, MovementInput input = default, Vector3[] carryDisplacements = null)
+        private void TurnPhase(Quaternion turn)
         {
-            return Simulate(deltaTime, input, carryDisplacements, Vector3.zero);
+            activePhase = activePhase.With(turn * activePhase.Direction, activePhase.Speed);
+
+            if (isPhaseDriving)
+            {
+                sideVelocity = turn * sideVelocity;
+                fullVelocity = turn * fullVelocity;
+                velocityBeforeTurn = turn * velocityBeforeTurn;
+            }
         }
 
+        public MovementResult Simulate(float deltaTime, MovementInput input = default, Vector3[] carryDisplacements = null)
+        {
+            MovementResult result = Simulate(deltaTime, input, carryDisplacements, Vector3.zero);
+            EndTick(ref result);
+            return result;
+        }
+
+        /// <summary>Without the end of the phase: other characters may still get in its way. See <see cref="EndTick"/>.</summary>
         /// <param name="carrierTurn">See <see cref="MovementRequest.CarrierTurn"/>.</param>
         internal MovementResult Simulate(float deltaTime, MovementInput input, Vector3[] carryDisplacements, Vector3 carrierTurn)
         {
-            VelocityPhase phase = ActivePhase;
+            bool hasPhase = ActivePhaseId != 0;
+            Vector3 slowdown = Vector3.zero;
             hasTurned = false;
+            SelfVelocity = input.Frozen ? Vector3.zero : SelfVelocity;
 
             // Only now: other characters may have moved it after its own move.
             lastGroundNormal = IsGrounded ? supportNormal : lastGroundNormal;
@@ -147,7 +317,7 @@ namespace ThanhDV.CharacterMovement
             // Checked again: the ground or the character may have been moved since the last tick.
             bool supported = motor.FindSupportAfterCarry(carryDisplacements, deltaTime, out Vector3 groundNormal, Support, carrierTurn) != null;
             bool grounded = supported && !IsRising;
-            bool jumps = phase == null && input.Jump && GetPull() > 0f && (grounded || (input.JumpsLate && !IsRising && motor.IsWalkable(lastGroundNormal)));
+            bool jumps = !hasPhase && !input.Frozen && input.Jump && GetPull() > 0f && (grounded || (input.JumpsLate && !IsRising && motor.IsWalkable(lastGroundNormal)));
             Vector3 velocity = SelfVelocity;
 
             if (grounded)
@@ -160,7 +330,7 @@ namespace ThanhDV.CharacterMovement
             }
 
             // The ground has taken up the fall. What is left of it must not weaken a jump.
-            if (jumps || (grounded && phase == null))
+            if (jumps || (grounded && !hasPhase))
             {
                 velocity = motor.RemoveDownward(velocity);
             }
@@ -172,30 +342,30 @@ namespace ThanhDV.CharacterMovement
             {
                 jumpedOffNormal = groundNormal;
             }
-            else if (phase != null || !IsRising || Vector3.Dot(velocity, jumpedOffNormal) <= SpeedTolerance)
+            else if (hasPhase || !IsRising || Vector3.Dot(velocity, jumpedOffNormal) <= SpeedTolerance)
             {
                 jumpedOffNormal = Vector3.zero;
             }
 
-            if (phase != null)
+            if (hasPhase)
             {
-                velocity = sideVelocity + phase.Direction * phase.Speed;
+                velocity = DrivePhase(deltaTime, out slowdown);
             }
 
             // Before locomotion: braking then cancels a push weaker than itself and only lets the excess through.
             velocity += pendingAcceleration * deltaTime;
             pendingAcceleration = Vector3.zero;
-            Vector3 gravityAside = grounded && phase == null ? Vector3.ProjectOnPlane(gravity, motor.Up) : Vector3.zero;
+            Vector3 gravityAside = grounded && !hasPhase ? Vector3.ProjectOnPlane(gravity, motor.Up) : Vector3.zero;
             velocity += gravityAside * deltaTime;
 
-            if (phase == null)
+            if (!hasPhase)
             {
                 Vector3 steeringNormal = locomotion.KeepClimbSpeed && motor.IsWalkable(jumpedOffNormal) ? jumpedOffNormal : motor.Up;
                 Vector3 steered = ApplyLocomotion(velocity, input, grounded, grounded ? groundNormal : steeringNormal, deltaTime);
                 velocity = grounded ? steered : velocity + motor.StopAtBanks(steered - velocity);
             }
 
-            if (phase == null || phase.GravityMode == GravityMode.Apply)
+            if (!hasPhase || activePhase.GravityMode == GravityMode.Apply)
             {
                 velocity += (gravity - gravityAside) * deltaTime;
             }
@@ -209,20 +379,28 @@ namespace ThanhDV.CharacterMovement
             }
 
             // On the ground the velocity is horizontal and the motor adds the climb. That part must not get lost in the air.
-            if ((jumps || (grounded && phase == null)) && locomotion.KeepClimbSpeed && Vector3.Dot(velocity, motor.Up) > SpeedTolerance)
+            if ((jumps || (grounded && !hasPhase)) && locomotion.KeepClimbSpeed && Vector3.Dot(velocity, motor.Up) > SpeedTolerance)
             {
                 velocity += motor.Up * Mathf.Max(0f, GetClimbSpeed(jumps ? takeoffVelocity : velocity, groundNormal));
             }
 
+            if (input.Frozen)
+            {
+                velocity = slowdown = Vector3.zero;
+            }
+
+            isThrownBack = Vector3.Dot(velocity + slowdown, activePhase.Direction) < 0f;
             MovementRequest request = new()
             {
                 SelfVelocity = velocity,
-                TrackedIntent = phase == null ? Vector3.zero : phase.Direction,
+                TrackedIntent = PhaseIntent,
+                NeedsOwnWay = true,
                 CarryDisplacements = carryDisplacements,
                 Carrier = Support,
                 CarrierTurn = carrierTurn,
-                SideVelocity = phase == null ? Vector3.zero : Vector3.ProjectOnPlane(velocity, phase.Direction),
-                StopsOnContact = phase != null && phase.EndOnContact,
+                SideVelocity = hasPhase ? Vector3.ProjectOnPlane(velocity, activePhase.Direction) : Vector3.zero,
+                FullVelocity = slowdown == Vector3.zero ? Vector3.zero : velocity + slowdown,
+                StopsOnContact = activePhase.EndOnContact,
             };
             MovementResult result = motor.MoveInSameTick(request, deltaTime);
             result.Jumped = jumps;
@@ -239,43 +417,73 @@ namespace ThanhDV.CharacterMovement
                 result.ResolvedVelocity = SelfVelocity;
             }
 
-            if (phase != null)
+            if (hasPhase)
             {
-                sideVelocity = Vector3.ProjectOnPlane(result.ResolvedSideVelocity, phase.Direction);
+                sideVelocity = result.ResolvedSideVelocity;
+                fullVelocity = slowdown == Vector3.zero ? SelfVelocity : result.ResolvedFullVelocity;
             }
 
-            if (phase != null && phase.EndOnContact && result.IntentBlocked)
-            {
-                ActivePhase = null;
-            }
-
+            IsInTickOfPhase = hasPhase;
             return result;
+        }
+
+        /// <param name="slowdown">What it lacks in its last tick, to end in time.</param>
+        private Vector3 DrivePhase(float deltaTime, out Vector3 slowdown)
+        {
+            if (!isPhaseDriving)
+            {
+                isPhaseDriving = true;
+                sideVelocity = activePhase.EntryVelocity == EntryVelocity.Drop ? Vector3.zero : SelfVelocity;
+
+                if (activePhase.EntryVelocity == EntryVelocity.DropVertical)
+                {
+                    sideVelocity = Vector3.ProjectOnPlane(sideVelocity, Vector3.ProjectOnPlane(motor.Up, activePhase.Direction).normalized);
+                }
+            }
+
+            sideVelocity = Vector3.ProjectOnPlane(sideVelocity, activePhase.Direction);
+            float speed = activePhase.Speed * (phaseTimeLeft > deltaTime - PhaseTimeTolerance ? 1f : (float)(phaseTimeLeft / deltaTime));
+            slowdown = activePhase.Direction * (activePhase.Speed - speed);
+            phaseTimeLeft -= deltaTime;
+            return sideVelocity + activePhase.Direction * speed;
+        }
+
+        /// <summary>After everything that can be in the way of the phase in this tick.</summary>
+        internal void EndTick(ref MovementResult result)
+        {
+            IsInTickOfPhase = false;
+
+            if (leavingPhase.Direction != Vector3.zero)
+            {
+                LeavePhase(leavingPhase);
+                leavingPhase = default;
+            }
+            else if (isPhaseDriving && activePhase.EndOnContact && result.IntentBlocked)
+            {
+                EndPhase(PhaseEndReason.Contact);
+            }
+            else if (isPhaseDriving && phaseTimeLeft <= PhaseTimeTolerance)
+            {
+                EndPhase(PhaseEndReason.Elapsed);
+            }
+
+            result.ResolvedVelocity = SelfVelocity;
         }
 
         /// <summary>After the character was moved aside by another one. What it still walks then is what that one has left of it.</summary>
         internal void EndContact(Vector3 selfVelocity, Collider support, Vector3 normal, ref MovementResult result)
         {
-            Vector3 lost = SelfVelocity - selfVelocity;
             SelfVelocity = result.ResolvedVelocity = selfVelocity;
             Support = result.Support = support;
             supportNormal = result.SupportNormal = support is null ? motor.Up : normal;
+        }
 
-            if (lost == Vector3.zero || ActivePhase == null)
-            {
-                return;
-            }
-
-            sideVelocity -= Vector3.ProjectOnPlane(lost, ActivePhase.Direction);
-
-            if (Vector3.Dot(lost, ActivePhase.Direction) > SpeedTolerance)
-            {
-                result.IntentBlocked = true;
-
-                if (ActivePhase.EndOnContact)
-                {
-                    ActivePhase = null;
-                }
-            }
+        /// <summary>The same for the parts of a phase that drove in this tick.</summary>
+        internal void EndContactOfPhase(Vector3 side, Vector3 full, float blockedSpeed, ref MovementResult result)
+        {
+            sideVelocity = side;
+            fullVelocity = full;
+            result.IntentBlocked |= blockedSpeed > SpeedTolerance;
         }
 
         private Vector3 ApplyLocomotion(Vector3 velocity, in MovementInput input, bool grounded, Vector3 surfaceNormal, float deltaTime)

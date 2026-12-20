@@ -88,6 +88,7 @@ namespace ThanhDV.CharacterMovement
         {
             private const float MinOpposition = 0.1f;
             private const float MaxSlant = 0.9f;
+            private const int MaxStops = 4;
 
             /// <summary>As fast as one that walks and is pushed straight from the side by one of the same speed.</summary>
             private const float MaxSpeedUp = 1.42f;
@@ -103,6 +104,20 @@ namespace ThanhDV.CharacterMovement
 
             /// <summary>What it walks on its own account.</summary>
             public Vector3 SelfMove;
+
+            /// <summary>A phase drives it. Then also what does not come from that, what a full tick of it would be, and where it wants to go.</summary>
+            public bool HasPhase;
+            public Vector3 SideMove;
+            public Vector3 FullMove;
+            private Vector3 intent;
+            private bool isOnGround;
+
+            /// <summary>The directions away from those that have stopped the phase. There is room left for the walls it is at then.</summary>
+            public readonly Vector3[] Stops = new Vector3[MaxStops + KinematicMotor.MaxPlanes];
+            public int StopCount;
+
+            /// <summary>How far others have kept it from going there.</summary>
+            public float Blocked;
             public int Moves;
             public bool IsStuck;
             public bool IsAtRest;
@@ -129,6 +144,7 @@ namespace ThanhDV.CharacterMovement
 
             /// <summary>What has moved it apart from its own walk, before it met anyone.</summary>
             private Vector3 carried;
+
             private Vector3 walk;
             private Vector3 up;
 
@@ -158,6 +174,59 @@ namespace ThanhDV.CharacterMovement
                 walk = selfMove;
                 this.up = up;
                 holdCount = wallCount = 0;
+                HasPhase = false;
+                Blocked = 0f;
+            }
+
+            public void BeginPhase(Vector3 sideMove, Vector3 fullMove, Vector3 intent, bool isOnGround)
+            {
+                HasPhase = true;
+                SideMove = sideMove;
+                FullMove = fullMove;
+                this.intent = intent;
+                this.isOnGround = isOnGround;
+                StopCount = 0;
+            }
+
+            /// <summary>
+            /// It walks so much less into the other one. A phase leaves it no speed there, as at a wall, also when that one goes away:
+            /// what is less here is only the way that is too much, and how the other one goes on is not known yet.
+            /// </summary>
+            public void StepBack(Vector3 normal, float by)
+            {
+                if (HasPhase && by > 0f)
+                {
+                    // A contact that leans would turn it up or down past the other one. The ground does not let it go there.
+                    Vector3 away = isOnGround ? Vector3.ProjectOnPlane(normal, up).normalized : normal;
+                    SideMove += away * Mathf.Max(0f, -Vector3.Dot(SideMove, away));
+                    FullMove += away * Mathf.Max(0f, -Vector3.Dot(FullMove, away));
+                    Blocked += by * Mathf.Max(0f, -Vector3.Dot(intent, normal));
+                    AddStop(away);
+                }
+
+                SelfMove += normal * by;
+            }
+
+            private void AddStop(Vector3 normal)
+            {
+                for (int i = 0; i < StopCount; i++)
+                {
+                    if (Vector3.Dot(Stops[i], normal) > MaxSlant)
+                    {
+                        Stops[i] = normal;
+                        return;
+                    }
+                }
+
+                StopCount = Mathf.Min(StopCount + 1, MaxStops);
+                Stops[StopCount - 1] = normal;
+            }
+
+            /// <summary>It does not walk at all.</summary>
+            public void Stop()
+            {
+                Blocked += HasPhase ? Mathf.Max(0f, Vector3.Dot(SelfMove, intent)) : 0f;
+                SelfMove = SideMove = FullMove = Vector3.zero;
             }
 
             /// <summary>Nobody can push it against this direction, because there is someone who does not give way.</summary>
@@ -356,14 +425,12 @@ namespace ThanhDV.CharacterMovement
                 mover.RememberStep();
             }
 
-            if (!isAnyMoved)
-            {
-                return;
-            }
-
             foreach (CharacterMover mover in movers)
             {
-                if (!mover.Contact.IsGone && (mover.Contact.Moves > 0 || mover.Contact.IsStuck))
+                // However little it is, a phase has met someone.
+                bool isChanged = isAnyMoved ? mover.Contact.Moves > 0 || mover.Contact.IsStuck : mover.Contact.Blocked > 0f;
+
+                if (isChanged && !mover.Contact.IsGone)
                 {
                     mover.EndContact(deltaTime);
                 }
@@ -879,8 +946,8 @@ namespace ThanhDV.CharacterMovement
 
             walkOfA = Mathf.Min(walkOfA, backOfA);
             walkOfB = Mathf.Min(walkOfB, backOfB);
-            a.SelfMove += pair.Normal * walkOfA;
-            b.SelfMove -= pair.Normal * walkOfB;
+            a.StepBack(pair.Normal, walkOfA);
+            b.StepBack(-pair.Normal, walkOfB);
 
             // Who pushes is not in the way of the other one: it steps back as soon as that one cannot go on.
             if (backOfB <= 0f && pushedA <= 0f)

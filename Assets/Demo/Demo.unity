@@ -240,6 +240,7 @@ GameObject:
   - component: {fileID: 99803530}
   - component: {fileID: 99803529}
   - component: {fileID: 99803528}
+  - component: {fileID: 99803533}
   m_Layer: 0
   m_Name: Bystander
   m_TagString: Untagged
@@ -356,6 +357,18 @@ Transform:
   - {fileID: 1683500827}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &99803533
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 99803527}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7cb6c1fbe75a65646b867ec7780b5108, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
 --- !u!1 &100029183
 GameObject:
   m_ObjectHideFlags: 0
@@ -789,6 +802,7 @@ GameObject:
   - component: {fileID: 249679586}
   - component: {fileID: 249679585}
   - component: {fileID: 249679584}
+  - component: {fileID: 249679589}
   m_Layer: 0
   m_Name: Walker that blocks
   m_TagString: Untagged
@@ -905,6 +919,18 @@ Transform:
   - {fileID: 594906388}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &249679589
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 249679583}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7cb6c1fbe75a65646b867ec7780b5108, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
 --- !u!1 &264984973
 GameObject:
   m_ObjectHideFlags: 0
@@ -3199,6 +3225,7 @@ GameObject:
   - component: {fileID: 718177076}
   - component: {fileID: 718177075}
   - component: {fileID: 718177074}
+  - component: {fileID: 718177079}
   m_Layer: 0
   m_Name: Walker that pushes
   m_TagString: Untagged
@@ -3315,6 +3342,18 @@ Transform:
   - {fileID: 264984974}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &718177079
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 718177073}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7cb6c1fbe75a65646b867ec7780b5108, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
 --- !u!1 &725489003
 GameObject:
   m_ObjectHideFlags: 0
@@ -3766,6 +3805,8 @@ GameObject:
   - component: {fileID: 805660358}
   - component: {fileID: 805660357}
   - component: {fileID: 805660362}
+  - component: {fileID: 805660364}
+  - component: {fileID: 805660363}
   m_Layer: 0
   m_Name: Player
   m_TagString: Untagged
@@ -3790,8 +3831,6 @@ MonoBehaviour:
   lookSpeed: 2
   walkSpeed: 4
   sprintSpeed: 7
-  dashSpeed: 18
-  dashDuration: 0.2
 --- !u!114 &805660358
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -3902,6 +3941,37 @@ MonoBehaviour:
   strength: 20
   turnSpeed: 360
   reach: 0.9
+--- !u!114 &805660363
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 805660356}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4bf3b0678bd92534eb8fff69d8a3aaa6, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  dashSpeed: 18
+  dashDuration: 0.2
+  chargeSpeed: 14
+  range: 12
+  leapSpeed: 9
+  leapRise: 7
+  statusDuration: 2
+--- !u!114 &805660364
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 805660356}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7cb6c1fbe75a65646b867ec7780b5108, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
 --- !u!1 &847661956
 GameObject:
   m_ObjectHideFlags: 0
@@ -4980,6 +5050,7 @@ GameObject:
   - component: {fileID: 1036488089}
   - component: {fileID: 1036488088}
   - component: {fileID: 1036488087}
+  - component: {fileID: 1036488092}
   m_Layer: 0
   m_Name: Walker that passes
   m_TagString: Untagged
@@ -5096,6 +5167,18 @@ Transform:
   - {fileID: 950186876}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &1036488092
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1036488086}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7cb6c1fbe75a65646b867ec7780b5108, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
 --- !u!1 &1049571915
 GameObject:
   m_ObjectHideFlags: 0

@@ -253,7 +253,7 @@ namespace ThanhDV.CharacterMovement.Tests
             CreateBox(new(0f, 2f, 0.91f), new(40f, 4f, 1f));
             MovementSimulation rider = CreateRider(new(0f, Start.y, 0f));
             Vector3 velocity = new(-speed, 0f, -Mathf.Min(back, press * 0.5f));
-            rider.BeginPhase(new VelocityPhase(velocity, velocity.magnitude, GravityMode.Apply, false));
+            rider.BeginPhase(TestPhase.Endless(velocity, velocity.magnitude, GravityMode.Apply, false));
             int ticks = Mathf.CeilToInt(3f / (speed * DeltaTime));
             Vector3 carry = Vector3.forward * press * DeltaTime;
 
@@ -607,7 +607,7 @@ namespace ThanhDV.CharacterMovement.Tests
             Rigidbody platform = CreatePlatform((new Vector3(-3f, height * 0.5f, 0f), new Vector3(4f, height, 12f)));
             CreateBox(new(0f, 2f, 0.91f), new(40f, 4f, 1f));
             MovementSimulation rider = CreateRider(new(0f, Start.y, 0f));
-            rider.BeginPhase(new VelocityPhase(Vector3.left * 4f, 4f, GravityMode.Apply, false));
+            rider.BeginPhase(TestPhase.Endless(Vector3.left * 4f, 4f, GravityMode.Apply, false));
             Vector3 carry = Vector3.forward * 0.5f * DeltaTime;
             MovementResult result = default;
 
@@ -632,7 +632,7 @@ namespace ThanhDV.CharacterMovement.Tests
             Rigidbody platform = CreatePlatform((new Vector3(0.55f, 1f, -0.01f), new Vector3(0.2f, 2f, 0.2f)));
             MovementSimulation rider = CreateRider(new(0f, Start.y, 0f));
             Vector3 velocity = new(7f, 0f, 9f);
-            rider.BeginPhase(new VelocityPhase(velocity, velocity.magnitude, GravityMode.Apply, false));
+            rider.BeginPhase(TestPhase.Endless(velocity, velocity.magnitude, GravityMode.Apply, false));
 
             MovementResult result = Turn(platform, rider, degrees, 1);
 
@@ -649,7 +649,7 @@ namespace ThanhDV.CharacterMovement.Tests
             CreateBox(new(0.6f, 1f, 0f), new(0.2f, 2f, 0.2f));
             MovementSimulation rider = CreateRider(new(0f, Start.y, -0.48f));
             Vector3 velocity = new(6f, 0f, 3.6f);
-            rider.BeginPhase(new VelocityPhase(velocity, velocity.magnitude, GravityMode.Apply, false));
+            rider.BeginPhase(TestPhase.Endless(velocity, velocity.magnitude, GravityMode.Apply, false));
 
             MovementResult result = Turn(platform, rider, degrees, segments);
 
@@ -694,7 +694,7 @@ namespace ThanhDV.CharacterMovement.Tests
             float aside = degrees > 0f ? -0.5f : 0.5f;
             Rigidbody platform = CreatePlatform((new Vector3(Arm, 1f, -aside), new Vector3(0.1f, 2f, 0.1f)));
             MovementSimulation rider = CreateRider(Start);
-            rider.BeginPhase(new VelocityPhase(Vector3.right, 7f, GravityMode.Apply, false));
+            rider.BeginPhase(TestPhase.Endless(Vector3.right, 7f, GravityMode.Apply, false));
 
             MovementResult result = Turn(platform, rider, degrees, 44);
 
@@ -805,7 +805,7 @@ namespace ThanhDV.CharacterMovement.Tests
             Rigidbody platform = CreatePlatform();
             MovementSimulation rider = CreateRider(Start);
             CreateBox(new(Arm + 0.9f, 1f, 0f), new(0.2f, 2f, 12f));
-            rider.BeginPhase(new(Vector3.right, 0.3f / DeltaTime, GravityMode.Apply, false));
+            rider.BeginPhase(TestPhase.Endless(Vector3.right, 0.3f / DeltaTime, GravityMode.Apply, false));
 
             MovementResult result = rider.Simulate(DeltaTime, default, new[] { Vector3.right * 0.35f, Vector3.left * 0.35f });
 
@@ -819,7 +819,7 @@ namespace ThanhDV.CharacterMovement.Tests
             CreatePlatform();
             MovementSimulation rider = CreateRider(Start);
             CreateBox(new(Arm + 0.6f, 1f, 0f), new(0.2f, 2f, 12f));
-            rider.BeginPhase(new(Vector3.left, 1f, GravityMode.Apply, false));
+            rider.BeginPhase(TestPhase.Endless(Vector3.left, 1f, GravityMode.Apply, false));
 
             MovementResult result = rider.Simulate(DeltaTime, default, new[] { Vector3.right * 0.35f });
 

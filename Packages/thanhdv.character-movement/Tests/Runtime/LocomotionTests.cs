@@ -41,6 +41,48 @@ namespace ThanhDV.CharacterMovement.Tests
             }
         }
 
+        /// <summary>How a game slows a character: half of the input counts in the air as well, another speed only from the ground on.</summary>
+        [TestCase(0.5f, 6f, 5.2f, 3f)]
+        [TestCase(1f, 3f, 6f, 6f)]
+        public void HalfTheInput_SlowsInTheAirAsWell(float move, float speed, float soon, float late)
+        {
+            MovementSimulation simulation = CreateSimulation(Standing + Vector3.up * 50f);
+            CreateBox(new(0f, 49.5f, 0f), new(8f, 1f, 8f));
+            Run(simulation, new() { Move = Vector3.right, Speed = 6f }, 10);
+            Assert.AreEqual(6f, simulation.SelfVelocity.x, 1e-3f, "setup");
+            simulation.Simulate(DeltaTime, new() { Move = Vector3.right, Speed = 6f, Jump = true });
+            Assert.Greater(simulation.SelfVelocity.y, 1f, "setup: jumps");
+
+            Run(simulation, new() { Move = Vector3.right * move, Speed = speed }, 1);
+            Assert.AreEqual(move < 1f ? 5.92f : 6f, simulation.SelfVelocity.x, 1e-3f, "at once");
+            Run(simulation, new() { Move = Vector3.right * move, Speed = speed }, 9);
+            Assert.AreEqual(soon, simulation.SelfVelocity.x, 1e-3f);
+            Run(simulation, new() { Move = Vector3.right * move, Speed = speed }, 40);
+            Assert.AreEqual(late, simulation.SelfVelocity.x, 1e-3f);
+            Assert.IsFalse(simulation.IsGrounded, "setup");
+        }
+
+        [Test]
+        public void HalfTheInput_IsHalfTheSpeedOnASlope([Values(-30f, 0f, 30f)] float slope)
+        {
+            Quaternion lean = Quaternion.Euler(0f, 0f, slope);
+            CreateBox(lean * Vector3.down * 0.5f, new(60f, 1f, 10f), lean);
+            MovementSimulation simulation = CreateSimulation(Vector3.up * (0.5f + (0.5f + KinematicMotor.Skin) / Mathf.Cos(slope * Mathf.Deg2Rad)));
+            float[] ways = new float[2];
+
+            for (int i = 0; i < 2; i++)
+            {
+                MovementInput input = new() { Move = Vector3.right * (i == 0 ? 1f : 0.5f), Speed = 6f };
+                Run(simulation, input, 20);
+                Vector3 from = simulation.Position;
+                Run(simulation, input, 10);
+                ways[i] = (simulation.Position - from).magnitude;
+            }
+
+            Assert.AreEqual(1.2f, ways[0], 1e-3f);
+            Assert.AreEqual(0.6f, ways[1], 1e-3f);
+        }
+
         [TestCase(false, 4f)]
         [TestCase(true, 7f)]
         public void Walk_AcceleratesToSpeed_ThenBrakesToRest(bool sprint, float speed)
@@ -117,7 +159,7 @@ namespace ThanhDV.CharacterMovement.Tests
         public void Locomotion_IsSuspended_DuringPhase()
         {
             MovementSimulation simulation = CreateGrounded();
-            simulation.BeginPhase(new VelocityPhase(Vector3.right, 10f, GravityMode.Apply, false));
+            simulation.BeginPhase(TestPhase.Endless(Vector3.right, 10f, GravityMode.Apply, false));
             simulation.AddImpulse(new(0f, 0f, 3f));
 
             Run(simulation, new MovementInput { Move = Vector3.left, Jump = true, Speed = 4f }, 5);

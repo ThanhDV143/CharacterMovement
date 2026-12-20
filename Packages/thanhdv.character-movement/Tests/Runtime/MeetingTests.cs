@@ -35,7 +35,7 @@ namespace ThanhDV.CharacterMovement.Tests
         private MovementSimulation CreateDash(float radius, Vector3 position, Vector3 direction, float speed)
         {
             MovementSimulation simulation = new(new KinematicMotor(PhysicsScene, radius, Height, position), Vector3.zero);
-            simulation.BeginPhase(new VelocityPhase(direction, speed, GravityMode.Ignore, true));
+            simulation.BeginPhase(TestPhase.Endless(direction, speed, GravityMode.Ignore, true));
             return simulation;
         }
 
@@ -57,7 +57,7 @@ namespace ThanhDV.CharacterMovement.Tests
             Tick(wall, wallEnd, () => result = simulation.Simulate(1f / rate));
 
             Assert.IsTrue(result.IntentBlocked, "blocked");
-            Assert.IsNull(simulation.ActivePhase, "dash");
+            Assert.AreEqual(0, simulation.ActivePhaseId, "dash");
             Assert.IsFalse(result.Crushed, "crushed");
             Assert.AreEqual(hasFloor, simulation.IsGrounded, "grounded");
             wall.transform.position = wallEnd;
@@ -78,7 +78,7 @@ namespace ThanhDV.CharacterMovement.Tests
             Tick(wall, wallEnd, () => result = simulation.Simulate(1f / rate));
 
             Assert.IsFalse(result.IntentBlocked, "blocked");
-            Assert.IsNotNull(simulation.ActivePhase, "dash");
+            Assert.AreNotEqual(0, simulation.ActivePhaseId, "dash");
             TestAssert.AreEqual(Vector3.right * way, result.ActualDisplacement, "way", 1e-3f);
         }
 
@@ -204,6 +204,22 @@ namespace ThanhDV.CharacterMovement.Tests
             }
         }
 
+        /// <summary>The last tick of a phase may be a short one. What is left behind the wall is the same.</summary>
+        [Test]
+        public void Phase_ThatEndsBehindASlowerWall_KeepsPace([Values(0.01f, 0.02f)] float duration)
+        {
+            const float DeltaTime = 0.02f;
+            Vector3 place = new(0.4f + KinematicMotor.Skin + 0.05f + 0.5f, 0f, 0f);
+            MovingPlatform wall = CreateMoving(place, new(1f, 4f, 2f));
+            MovementSimulation simulation = new(new KinematicMotor(PhysicsScene, 0.4f, Height, Vector3.zero), Vector3.zero);
+            simulation.BeginPhase(new VelocityPhase(Vector3.right, 18f, duration, float.PositiveInfinity));
+
+            Tick(wall, place + Vector3.right * (4f * DeltaTime), () => simulation.Simulate(DeltaTime));
+
+            Assert.AreEqual(PhaseEndReason.Elapsed, simulation.LastPhaseEnd.Reason);
+            Assert.AreEqual(4f, simulation.SelfVelocity.x, 0.1f);
+        }
+
         /// <summary>What moves behind a rider does not change how it gets around a corner of the world.</summary>
         [Test]
         public void Rider_WalksPastACorner_WithSomethingMovingBehindIt([Values(false, true)] bool isMoving)
@@ -284,7 +300,7 @@ namespace ThanhDV.CharacterMovement.Tests
             MovementResult result = default;
             Tick(floor, new(2f / rate, -0.1f, 0f), () => result = simulation.Simulate(1f / rate));
             Assert.IsTrue(result.IntentBlocked, "blocked");
-            Assert.IsNull(simulation.ActivePhase, "dash");
+            Assert.AreEqual(0, simulation.ActivePhaseId, "dash");
             Assert.IsTrue(simulation.IsGrounded, "grounded");
         }
 
@@ -294,7 +310,7 @@ namespace ThanhDV.CharacterMovement.Tests
         {
             MovingPlatform floor = CreateMoving(new(0.325f, -0.1f, 0f), new(0.24f, 0.2f, 1f));
             MovementSimulation simulation = new(new KinematicMotor(PhysicsScene, 0.4f, Height, Vector3.up * 0.945f), Vector3.zero);
-            simulation.BeginPhase(new VelocityPhase(Vector3.right, 12f, GravityMode.Ignore, false));
+            simulation.BeginPhase(TestPhase.Endless(Vector3.right, 12f, GravityMode.Ignore, false));
             simulation.AddImpulse(Vector3.down * 4f);
             Tick(floor, new(0.325f - 26f / rate, -0.1f, 0f), () => simulation.Simulate(1f / rate));
             simulation.Simulate(1f / rate);

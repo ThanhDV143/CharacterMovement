@@ -16,6 +16,12 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Jump in this tick if grounded. Not remembered for later ticks.</summary>
         public bool Jump;
 
+        /// <summary>
+        /// Stay in place, also in the air, and drop all velocity, impulses and accelerations. A platform still carries the character,
+        /// and the time of a phase goes on.
+        /// </summary>
+        public bool Frozen;
+
         /// <summary>The ground has ended only just now, so the jump still works if the character does not rise.</summary>
         internal bool JumpsLate;
     }

@@ -192,6 +192,75 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.GreaterOrEqual(walked, 360f);
         }
 
+        /// <summary>The direction turns along, by itself or by the game. A push to the side goes round the ball as well.</summary>
+        [Test]
+        public void DashRoundABall_StaysOnIt([Values(2f, 6f)] float radius, [Values(30, 50, 120)] int rate, [Values] GravityMode mode,
+            [Values("by itself", "with a push", "by the game")] string how)
+        {
+            CreateBall(radius);
+            MovementSimulation simulation = Create(Standing);
+            float deltaTime = 1f / rate;
+            simulation.Simulate(deltaTime);
+            int id = simulation.BeginPhase(new VelocityPhase(Vector3.right, 18f, 0.2f, 4f, mode, turnsWithUp: how != "by the game"));
+            simulation.AddImpulse(how == "with a push" ? Vector3.forward * 4f : Vector3.zero);
+            float highest = 0f;
+            float walked = 0f;
+            int ticks = 0;
+
+            for (; simulation.ActivePhaseId != 0 && ticks < 100; ticks++)
+            {
+                Vector3 before = simulation.Position + Vector3.up * radius;
+                simulation.Turn(before);
+                simulation.Gravity = simulation.Up * -20f;
+
+                if (how == "by the game")
+                {
+                    simulation.UpdatePhase(id, Vector3.Cross(simulation.Up, Vector3.forward), 18f);
+                }
+
+                simulation.Simulate(deltaTime);
+                Vector3 after = simulation.Position + Vector3.up * radius;
+                walked += Vector3.Angle(before, after) * Mathf.Deg2Rad * (radius + Radius);
+                highest = Mathf.Max(highest, (after - simulation.Up * Half).magnitude - Radius - KinematicMotor.Skin - radius);
+                Assert.IsTrue(simulation.IsGrounded, $"grounded in tick {ticks}");
+            }
+
+            Assert.AreEqual(PhaseEndReason.Elapsed, simulation.LastPhaseEnd.Reason);
+            Assert.AreEqual(Mathf.RoundToInt(0.2f * rate), ticks);
+            Assert.Less(highest * 1000f, radius > 5f ? rate == 30 ? 3f : rate == 50 ? 1f : 0.5f : rate == 30 ? 25f : rate == 50 ? 10f : 2f, "mm above the ball");
+            Assert.Greater(walked, how == "with a push" ? 3.6f : 3.5f, "how far the lower end has got");
+            Assert.AreEqual(how == "with a push" ? Mathf.Sqrt(32f) : 4f, simulation.SelfVelocity.magnitude, 0.05f, "left");
+        }
+
+        /// <summary>It goes where it was sent, unless it is told to follow the ground.</summary>
+        [Test]
+        public void Dash_TurnsWithUp_OnlyOnTheGroundAndWhenAskedTo([Values] bool turnsWithUp, [Values] bool isGrounded, [Values] bool isDriving, [Values] bool isBlocked)
+        {
+            CreateBox(new(0f, -0.5f, 0f), new(20f, 1f, 20f));
+
+            if (isBlocked)
+            {
+                CreateBox(new(-0.95f, 10f, 0f), new(1f, 40f, 20f));
+                CreateBox(new(0.95f, 10f, 0f), new(1f, 40f, 20f));
+            }
+
+            MovementSimulation simulation = Create(Standing + (isGrounded ? Vector3.zero : Vector3.up * 10.02f), gravity: Vector3.zero);
+            simulation.Simulate(0.02f);
+            Assert.AreEqual(isGrounded, simulation.IsGrounded, "setup");
+            simulation.BeginPhase(new VelocityPhase(Vector3.right, 1f, 1f, 0f, turnsWithUp: turnsWithUp));
+
+            if (isDriving)
+            {
+                simulation.Simulate(0.02f);
+            }
+
+            Assert.AreEqual(isBlocked ? TurnResult.Blocked : TurnResult.Turned, simulation.Turn(Lean(-30f)));
+
+            Vector3 expected = turnsWithUp && isGrounded && !isBlocked ? Quaternion.Euler(0f, 0f, -30f) * Vector3.right : Vector3.right;
+            TestAssert.AreEqual(expected, simulation.ActivePhase.Direction, "direction");
+            Assert.AreEqual(1f, simulation.ActivePhase.Speed);
+        }
+
         /// <summary>Up changes in every tick there, and that must not cost the late jump.</summary>
         [Test]
         public void JumpsLate_OffTheEdgeOfTheOldGround_OnlyIfItCouldStillStandThere([Values(1f, 40f, 90f)] float turn)
@@ -431,13 +500,13 @@ namespace ThanhDV.CharacterMovement.Tests
             MovementSimulation simulation = Create(Standing);
             simulation.Simulate(0.02f);
             simulation.Teleport(Standing);
-            simulation.BeginPhase(new VelocityPhase(Vector3.right, 10f, mode, false));
+            simulation.BeginPhase(TestPhase.Endless(Vector3.right, 10f, mode, false));
             simulation.AddImpulse(Vector3.forward * 2f);
             simulation.AddAcceleration(Vector3.forward * 50f);
             Assert.AreEqual(TurnResult.Turned, simulation.Turn(Lean(30f)));
             simulation.Gravity = Vector3.right * 100f;
             simulation.Simulate(0.02f);
-            Assert.IsNotNull(simulation.ActivePhase);
+            Assert.AreNotEqual(0, simulation.ActivePhaseId);
             TestAssert.AreEqual(new(mode == GravityMode.Apply ? 12f : 10f, 0f, 3f), simulation.SelfVelocity, "velocity", 1e-3f);
         }
 

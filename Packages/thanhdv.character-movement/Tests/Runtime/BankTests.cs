@@ -882,12 +882,12 @@ namespace ThanhDV.CharacterMovement.Tests
             for (int i = 0; i < 10; i++)
             {
                 MovementSimulation simulation = CreateStanding(-0.8f - i * 0.031f, 0.3f);
-                simulation.BeginPhase(new VelocityPhase(Heading(heading), 9f, GravityMode.Apply, true));
+                simulation.BeginPhase(TestPhase.Endless(Heading(heading), 9f, GravityMode.Apply, true));
 
                 for (int tick = 0; tick < 15; tick++)
                 {
                     simulation.Simulate(DeltaTime);
-                    Assert.IsNotNull(simulation.ActivePhase, $"run {i}, tick {tick}");
+                    Assert.AreNotEqual(0, simulation.ActivePhaseId, $"run {i}, tick {tick}");
                     Assert.IsTrue(simulation.IsGrounded, $"run {i}, tick {tick}");
                 }
             }
@@ -900,12 +900,12 @@ namespace ThanhDV.CharacterMovement.Tests
             CreateBox(Vector3.down * 0.5f, new(20f, 1f, 20f));
             CreateBox(new(0.401f, 1f, Radius + 0.249f), new(0.5f, 3f, 0.5f));
             MovementSimulation simulation = new(new(PhysicsScene, Radius, Height, Vector3.up * (Height * 0.5f + KinematicMotor.Skin), new() { StepHeight = stepHeight }), Gravity);
-            simulation.BeginPhase(new VelocityPhase(Vector3.right, 9f, GravityMode.Ignore, true));
+            simulation.BeginPhase(TestPhase.Endless(Vector3.right, 9f, GravityMode.Ignore, true));
 
             MovementResult result = simulation.Simulate(1f / 120f);
 
             TestAssert.AreEqual(Vector3.right * 0.075f, result.ActualDisplacement, "displacement", 1e-4f);
-            Assert.IsNotNull(simulation.ActivePhase);
+            Assert.AreNotEqual(0, simulation.ActivePhaseId);
         }
 
         /// <summary>The wall beside the way touches the skin. That says nothing about the corner ahead, though both are one mesh.</summary>
@@ -924,12 +924,12 @@ namespace ThanhDV.CharacterMovement.Tests
                 },
                 new[] { 0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0, 4, 5, 6, 4, 6, 7, 8, 9, 5, 8, 5, 4 });
             MovementSimulation simulation = new(new(PhysicsScene, Radius, Height, Vector3.up * (Height * 0.5f + KinematicMotor.Skin), new() { StepHeight = stepHeight }), Gravity);
-            simulation.BeginPhase(new VelocityPhase(Vector3.right, 9f, GravityMode.Ignore, true));
+            simulation.BeginPhase(TestPhase.Endless(Vector3.right, 9f, GravityMode.Ignore, true));
 
             MovementResult result = simulation.Simulate(1f / 120f);
 
             TestAssert.AreEqual(Vector3.right * 0.075f, result.ActualDisplacement, "displacement", 1e-4f);
-            Assert.IsNotNull(simulation.ActivePhase);
+            Assert.AreNotEqual(0, simulation.ActivePhaseId);
         }
 
         [Test]
@@ -941,17 +941,17 @@ namespace ThanhDV.CharacterMovement.Tests
             for (int i = 0; i < 10; i++)
             {
                 MovementSimulation simulation = CreateStanding(-0.8f - i * 0.031f, 0.3f);
-                simulation.BeginPhase(new VelocityPhase(Heading(heading), speed, GravityMode.Apply, true));
+                simulation.BeginPhase(TestPhase.Endless(Heading(heading), speed, GravityMode.Apply, true));
                 float pushed = 0f;
 
-                for (int tick = 0; tick < 15 && simulation.ActivePhase != null; tick++)
+                for (int tick = 0; tick < 15 && simulation.ActivePhaseId != 0; tick++)
                 {
                     float z = simulation.Position.z;
                     simulation.Simulate(DeltaTime);
                     pushed = Mathf.Max(pushed, z - simulation.Position.z);
                 }
 
-                Assert.IsNull(simulation.ActivePhase, $"run {i}");
+                Assert.AreEqual(0, simulation.ActivePhaseId, $"run {i}");
                 Assert.Less(GetGapToBank(simulation.Position, 55f, StairGrade), 0.1f, $"run {i}: ends at the bank");
                 Assert.Less(pushed, MaxPush, $"run {i}");
             }
@@ -964,11 +964,11 @@ namespace ThanhDV.CharacterMovement.Tests
             CreateStairsBesideBentBank(0.15f, 0.45f);
             Vector3 start = new(-0.4f, Height * 0.5f + KinematicMotor.Skin, 0.74f);
             MovementSimulation simulation = new(new(PhysicsScene, Radius, Height, start), Gravity);
-            simulation.BeginPhase(new VelocityPhase(Heading(20f), 12f, GravityMode.Ignore, true));
+            simulation.BeginPhase(TestPhase.Endless(Heading(20f), 12f, GravityMode.Ignore, true));
 
             simulation.Simulate(DeltaTime);
 
-            Assert.IsNull(simulation.ActivePhase);
+            Assert.AreEqual(0, simulation.ActivePhaseId);
             Assert.Greater(simulation.Position.z - start.z, 0.045f, "moves up to the bank");
         }
 
@@ -979,12 +979,12 @@ namespace ThanhDV.CharacterMovement.Tests
             CreateStairsBesideBentBank(0.15f, -0.45f);
             Vector3 start = new(-0.14f, Height * 0.5f + KinematicMotor.Skin, 0.61f);
             MovementSimulation simulation = new(new(PhysicsScene, Radius, Height, start), Gravity);
-            simulation.BeginPhase(new VelocityPhase(Heading(20f), 18f, GravityMode.Ignore, true));
+            simulation.BeginPhase(TestPhase.Endless(Heading(20f), 18f, GravityMode.Ignore, true));
 
             simulation.Simulate(DeltaTime);
 
             TestAssert.AreEqual(start + Heading(20f) * (18f * DeltaTime), simulation.Position, "setup: nothing in the way", 1e-3f);
-            Assert.IsNotNull(simulation.ActivePhase);
+            Assert.AreNotEqual(0, simulation.ActivePhaseId);
         }
 
         /// <summary>Two banks meet in a corner that points at the way. The far one faces along, the near one against the dash.</summary>
@@ -1002,15 +1002,15 @@ namespace ThanhDV.CharacterMovement.Tests
             Vector3 right = corner + new Vector3(4.8f, 0f, 4.8f * Mathf.Tan(25f * Mathf.Deg2Rad));
             CreateMesh(new[] { left, corner, corner + near, left + near, corner, right, right + far, corner + far }, new[] { 0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6 });
             MovementSimulation simulation = CreateStanding(-0.35f, 0.78f);
-            simulation.BeginPhase(new VelocityPhase(Vector3.right, 9f, GravityMode.Apply, true));
+            simulation.BeginPhase(TestPhase.Endless(Vector3.right, 9f, GravityMode.Apply, true));
             float start = simulation.Position.z;
 
-            for (int tick = 0; tick < 4 && simulation.ActivePhase != null; tick++)
+            for (int tick = 0; tick < 4 && simulation.ActivePhaseId != 0; tick++)
             {
                 simulation.Simulate(DeltaTime);
             }
 
-            Assert.IsNull(simulation.ActivePhase);
+            Assert.AreEqual(0, simulation.ActivePhaseId);
             Assert.Greater(simulation.Position.z - start, -MaxPush);
         }
 
@@ -1021,7 +1021,7 @@ namespace ThanhDV.CharacterMovement.Tests
             CreateStairs();
             CreateBank(55f, StairGrade);
             MovementSimulation simulation = CreateStanding(-0.8f, 0.4f);
-            simulation.BeginPhase(new VelocityPhase(Vector3.right, 6f, GravityMode.Apply, true));
+            simulation.BeginPhase(TestPhase.Endless(Vector3.right, 6f, GravityMode.Apply, true));
             simulation.AddImpulse(new(0f, 0f, 4f));
             MovementResult result = default;
 
@@ -1029,7 +1029,7 @@ namespace ThanhDV.CharacterMovement.Tests
             {
                 result = simulation.Simulate(DeltaTime);
                 Assert.IsTrue(simulation.IsGrounded, $"tick {tick}");
-                Assert.IsNotNull(simulation.ActivePhase, $"tick {tick}: the dash itself does not aim at the bank");
+                Assert.AreNotEqual(0, simulation.ActivePhaseId, $"tick {tick}: the dash itself does not aim at the bank");
             }
 
             Assert.Less(result.ResolvedSideVelocity.z, 1f, "the bank has taken up the push");
@@ -1044,7 +1044,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
             if (dashes)
             {
-                simulation.BeginPhase(new VelocityPhase(Vector3.right, 6f, GravityMode.Apply, true));
+                simulation.BeginPhase(TestPhase.Endless(Vector3.right, 6f, GravityMode.Apply, true));
             }
 
             simulation.AddImpulse(new(0f, 0f, dashes ? push : push + 6f));
@@ -1055,7 +1055,7 @@ namespace ThanhDV.CharacterMovement.Tests
                 Assert.IsTrue(simulation.IsGrounded, $"tick {tick}");
             }
 
-            Assert.AreEqual(dashes, simulation.ActivePhase != null);
+            Assert.AreEqual(dashes, simulation.ActivePhaseId != 0);
             Assert.AreEqual(KinematicMotor.Skin, GetGapToBank(simulation.Position, 55f, grade), 1e-3f, "gap to the bank");
         }
 

@@ -9,6 +9,9 @@ namespace ThanhDV.CharacterMovement
         /// <summary>World-space direction whose obstruction sets <see cref="MovementResult.IntentBlocked"/>. Zero tracks nothing.</summary>
         public Vector3 TrackedIntent;
 
+        /// <summary>An obstruction of the intent counts only if the velocity goes into it as well, so not what only the carry leads into.</summary>
+        internal bool NeedsOwnWay;
+
         /// <summary>
         /// One displacement per substep, in order. Null or empty means one substep without carry.
         /// The platform must already be at its end pose. A rise of more than about half the character's height
@@ -27,6 +30,9 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>The part of SelfVelocity that no phase writes. Resolved on its own as well, against the same surfaces.</summary>
         internal Vector3 SideVelocity;
+
+        /// <summary>SelfVelocity as it would be if the last tick of a phase were not slower to end in time. Resolved like SideVelocity.</summary>
+        internal Vector3 FullVelocity;
 
         /// <summary>The tracked intent wants to reach what is in its way, so nothing may lead the move past it.</summary>
         internal bool StopsOnContact;
