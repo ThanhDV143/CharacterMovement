@@ -19,10 +19,13 @@ public sealed class DemoSkills : MonoBehaviour
     private DemoStatus[] everyone;
     private DemoStatus target;
     private int charge;
+    private int dashBack;
     private bool hitsItself;
     private Vector3? mark;
+    private Vector3 dashPlace;
 
     private bool IsCharging => charge != 0 && mover.ActivePhaseId == charge;
+    private bool IsDashingBack => dashBack != 0 && mover.ActivePhaseId == dashBack;
 
     private void Awake()
     {
@@ -33,6 +36,13 @@ public sealed class DemoSkills : MonoBehaviour
     private void Start()
     {
         everyone = FindObjectsOfType<DemoStatus>();
+    }
+
+    /// <summary>Neither phase has a time limit: without this component nothing would end them.</summary>
+    private void OnDisable()
+    {
+        mover.EndPhase(charge);
+        mover.EndPhase(dashBack);
     }
 
     private void Update()
@@ -109,20 +119,41 @@ public sealed class DemoSkills : MonoBehaviour
             endOnContact: true, canceledBy: DemoStatus.Hit | DemoStatus.Stunning, turnsWithUp: true), DemoStatus.Skill, out _);
     }
 
-    /// <summary>At rest exactly above, below or at that place, unless something is in the way. Nothing breaks it off.</summary>
+    /// <summary>
+    /// At rest exactly above, below or at that place, unless something is in the way. Nothing breaks it off. On a slope the speed
+    /// counts along the ground, so the way there is longer than the straight line: it is led there tick by tick.
+    /// </summary>
     /// <returns>False when it is refused. The place stays marked then.</returns>
     private bool TryDashTo(Vector3 place)
     {
         Vector3 way = Vector3.ProjectOnPlane(place - transform.position, mover.Up);
 
-        return way.magnitude <= 0.1f || mover.TryBeginPhase(
-            new VelocityPhase(way, dashSpeed, way.magnitude / dashSpeed, 0f, GravityMode.Apply, EntryVelocity.Drop, endOnContact: true), DemoStatus.Skill, out _);
+        if (way.magnitude <= 0.1f)
+        {
+            return true;
+        }
+
+        if (!mover.TryBeginPhase(new VelocityPhase(way, GetDashSpeed(way), float.PositiveInfinity, 0f, GravityMode.Apply, EntryVelocity.Drop, endOnContact: true),
+                DemoStatus.Skill, out int id))
+        {
+            return false;
+        }
+
+        dashBack = id;
+        dashPlace = place;
+        return true;
     }
 
-    /// <summary>Takes as long as the way is, so it ends there at the latest. Only a stun breaks it off.</summary>
+    /// <summary>Not past the place in the next tick.</summary>
+    private float GetDashSpeed(Vector3 way)
+    {
+        return Mathf.Min(dashSpeed, way.magnitude / Time.fixedDeltaTime);
+    }
+
+    /// <summary>Until it meets the target or loses it, also out of range. Only a stun breaks it off.</summary>
     private void Charge(Vector3 way)
     {
-        if (mover.TryBeginPhase(new VelocityPhase(way, chargeSpeed, way.magnitude / chargeSpeed, 0f, GravityMode.Apply, EntryVelocity.Drop,
+        if (mover.TryBeginPhase(new VelocityPhase(way, chargeSpeed, float.PositiveInfinity, 0f, GravityMode.Apply, EntryVelocity.Drop,
             endOnContact: true, canceledBy: DemoStatus.Stunning), DemoStatus.Skill, out int id))
         {
             charge = id;
@@ -176,15 +207,29 @@ public sealed class DemoSkills : MonoBehaviour
         return isKnockedBack;
     }
 
-    /// <summary>The target may walk on meanwhile.</summary>
+    /// <summary>The target may walk on meanwhile, and the way back to the marked place may be on a slope.</summary>
     private void FixedUpdate()
     {
+        if (IsDashingBack)
+        {
+            Vector3 back = Vector3.ProjectOnPlane(dashPlace - transform.position, mover.Up);
+
+            if (back.magnitude <= 0.001f)
+            {
+                mover.EndPhase(dashBack);
+            }
+            else
+            {
+                mover.UpdatePhase(dashBack, back, GetDashSpeed(back));
+            }
+        }
+
         if (!IsCharging)
         {
             return;
         }
 
-        if (target != null && TryGetWay(out Vector3 way))
+        if (target != null && TryGetWay(out Vector3 way) && way.magnitude <= range)
         {
             mover.UpdatePhase(charge, way, chargeSpeed);
         }

@@ -206,6 +206,7 @@ namespace ThanhDV.CharacterMovement.Tests
             float highest = 0f;
             float walked = 0f;
             int ticks = 0;
+            Vector3 heading = Vector3.right;
 
             for (; simulation.ActivePhaseId != 0 && ticks < 100; ticks++)
             {
@@ -218,6 +219,8 @@ namespace ThanhDV.CharacterMovement.Tests
                     simulation.UpdatePhase(id, Vector3.Cross(simulation.Up, Vector3.forward), 18f);
                 }
 
+                heading = Vector3.ProjectOnPlane(simulation.ActivePhase.Direction, simulation.Up).normalized;
+
                 simulation.Simulate(deltaTime);
                 Vector3 after = simulation.Position + Vector3.up * radius;
                 walked += Vector3.Angle(before, after) * Mathf.Deg2Rad * (radius + Radius);
@@ -229,7 +232,16 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.AreEqual(Mathf.RoundToInt(0.2f * rate), ticks);
             Assert.Less(highest * 1000f, radius > 5f ? rate == 30 ? 3f : rate == 50 ? 1f : 0.5f : rate == 30 ? 25f : rate == 50 ? 10f : 2f, "mm above the ball");
             Assert.Greater(walked, how == "with a push" ? 3.6f : 3.5f, "how far the lower end has got");
-            Assert.AreEqual(how == "with a push" ? Mathf.Sqrt(32f) : 4f, simulation.SelfVelocity.magnitude, 0.05f, "left");
+
+            // The exit speed counts along the ground, as for walking. Its up is a tick behind the ball, so that ground is tilted a little.
+            // The push to the side is no part of the phase, and is left as it is.
+            Vector3 own = Vector3.Project(simulation.SelfVelocity, heading);
+            Vector3 side = simulation.SelfVelocity - own;
+            Vector3 normal = simulation.SupportNormal;
+            Vector3 alongGround = own - simulation.Up * (Vector3.Dot(own, normal) / Vector3.Dot(simulation.Up, normal));
+            Assert.AreEqual(how == "with a push" ? 4f : 0f, side.magnitude, 0.05f, "left to the side");
+            Assert.GreaterOrEqual(Vector3.Dot(side, Vector3.forward), how == "with a push" ? 3.8f : -0.05f, "the way it was pushed");
+            Assert.AreEqual(4f, Mathf.Sign(Vector3.Dot(own, heading)) * alongGround.magnitude, 0.05f, "left of the phase");
         }
 
         /// <summary>It goes where it was sent, unless it is told to follow the ground.</summary>

@@ -263,7 +263,10 @@ namespace ThanhDV.CharacterMovement
         /// <summary>What a surface has turned aside is the phase's own motion as well, and so counts for its exit speed.</summary>
         private void LeavePhase(in VelocityPhase phase)
         {
-            SelfVelocity = isThrownBack ? fullVelocity : sideVelocity + Vector3.ClampMagnitude(fullVelocity - sideVelocity, phase.ExitSpeed);
+            Vector3 own = fullVelocity - sideVelocity;
+            bool isCapped = phase.ExitSpeed > 0f && !float.IsPositiveInfinity(phase.ExitSpeed);
+            float share = isCapped && phase.KeepsGround && IsGrounded && !motor.IsLeavingGround(own, supportNormal) ? GetShareAlongGround(own, supportNormal) : 1f;
+            SelfVelocity = isThrownBack ? fullVelocity : sideVelocity + Vector3.ClampMagnitude(own, phase.ExitSpeed * share);
             hasTurned = false;
         }
 
@@ -552,6 +555,23 @@ namespace ThanhDV.CharacterMovement
             velocity += pendingImpulse;
             pendingImpulse = Vector3.zero;
 
+            // On the ground the speed of the phase counts along the surface, as for walking, unless the character leaves the ground
+            // with all else it has in this tick. The motor adds the climb to the horizontal part.
+            if (hasPhase && grounded && activePhase.KeepsGround && activePhase.Speed > 0f)
+            {
+                Vector3 drive = activePhase.Direction * activePhase.Speed - slowdown;
+                float share = GetShareAlongGround(drive, groundNormal);
+                Vector3 along = velocity - drive * (1f - share);
+                bool leaves = motor.IsLeavingGround(along, groundNormal);
+
+                // Where only the slower one would leave, the ground holds it as it holds the faster one: it loses what goes up.
+                if (!leaves || !motor.IsLeavingGround(velocity, groundNormal))
+                {
+                    velocity = leaves ? along - motor.Up * Vector3.Dot(along, motor.Up) : along;
+                    slowdown *= share;
+                }
+            }
+
             if (jumps)
             {
                 velocity += motor.Up * GetJumpSpeed(deltaTime);
@@ -700,6 +720,14 @@ namespace ThanhDV.CharacterMovement
             }
 
             return velocity - planar + Vector3.MoveTowards(planar, target, rate * deltaTime);
+        }
+
+        /// <summary>How much of its horizontal part to keep, so that with the climb the motor adds on that ground it is as long as before.</summary>
+        private float GetShareAlongGround(Vector3 velocity, Vector3 groundNormal)
+        {
+            Vector3 planar = Vector3.ProjectOnPlane(velocity, motor.Up);
+            float climb = GetClimbSpeed(planar.normalized, groundNormal);
+            return 1f / Mathf.Sqrt(1f + climb * climb);
         }
 
         private float GetPull()

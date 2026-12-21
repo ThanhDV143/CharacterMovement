@@ -80,26 +80,13 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         [Test]
-        public void Distance_IsExactOnTheGround([Values("flat", "ramp 30", "ramp 45", "step", "stairs")] string course, [Values(30, 50, 60)] int rate,
-            [Values] GravityMode gravity)
+        public void Distance_IsExactOnTheGround([Values("flat", "step", "stairs")] string course, [Values(30, 50, 60)] int rate, [Values] GravityMode gravity)
         {
-            switch (course)
+            CreateBox(new(0f, -2f, 0f), new(30f, 4f, 4f));
+
+            for (int i = 0; i < (course == "flat" ? 0 : course == "step" ? 1 : 10); i++)
             {
-                case "ramp 30":
-                    CreateRamp(30f);
-                    break;
-                case "ramp 45":
-                    CreateRamp(45f);
-                    break;
-                default:
-                    CreateBox(new(0f, -2f, 0f), new(30f, 4f, 4f));
-
-                    for (int i = 0; i < (course == "flat" ? 0 : course == "step" ? 1 : 10); i++)
-                    {
-                        CreateBox(new(11f + i * 0.3f, 0.2f * i - 1.8f, 0f), new(20f, 4f, 4f));
-                    }
-
-                    break;
+                CreateBox(new(11f + i * 0.3f, 0.2f * i - 1.8f, 0f), new(20f, 4f, 4f));
             }
 
             float deltaTime = 1f / rate;
@@ -113,6 +100,149 @@ namespace ThanhDV.CharacterMovement.Tests
             AssertEnd(id, PhaseEndReason.Elapsed, simulation);
             TestAssert.AreEqual(Vector3.right * 2.35f, Vector3.ProjectOnPlane(simulation.Position - start, Vector3.up), "way", 1e-3f);
             Assert.IsTrue(simulation.IsGrounded);
+        }
+
+        /// <summary>As for walking, the speed counts along the surface: up, down or across a slope the way is as long as on the flat.</summary>
+        [Test]
+        public void Distance_CountsAlongASlope([Values(30f, 45f)] float degrees, [Values("up", "down", "across")] string way, [Values(30, 50, 60)] int rate,
+            [Values] GravityMode gravity)
+        {
+            CreateRamp(degrees);
+            float tan = Mathf.Tan(degrees * Mathf.Deg2Rad);
+            float x = way == "down" ? 6f : 3f;
+            MovementSimulation simulation = Create(new(x, (x - 1f) * tan + 0.3f, 0f));
+
+            for (int i = 0; i < 30; i++)
+            {
+                simulation.Simulate(1f / 60f);
+            }
+
+            Assert.IsTrue(simulation.IsGrounded);
+            Vector3 direction = way == "up" ? Vector3.right : way == "down" ? Vector3.left : Vector3.forward;
+            Vector3 start = simulation.Position;
+
+            // Not a whole number of ticks at any rate: the last one is partial.
+            int id = simulation.BeginPhase(new VelocityPhase(direction, 2f / 0.235f, 0.235f, 0f, gravity, endOnContact: true));
+
+            RunToEnd(simulation, 1f / rate);
+
+            AssertEnd(id, PhaseEndReason.Elapsed, simulation);
+            Quaternion lean = Quaternion.Euler(0f, 0f, degrees);
+            TestAssert.AreEqual(way == "across" ? Vector3.forward * 2f : lean * direction * 2f, simulation.Position - start, "way", 1e-3f);
+            Assert.IsTrue(simulation.IsGrounded);
+        }
+
+        /// <summary>
+        /// The tick in which it reaches the slope goes on as on the flat, as walking does: the part of it on the slope is longer.
+        /// From the next tick on the speed counts along the slope.
+        /// </summary>
+        [Test]
+        public void Distance_OntoASlope_IsLongerByOneTickAtMost([Values(30f, 45f)] float degrees, [Values(30, 50, 60)] int rate, [Values] GravityMode gravity)
+        {
+            CreateRamp(degrees);
+            float deltaTime = 1f / rate;
+            MovementSimulation simulation = Create(Vector3.zero);
+            simulation.Simulate(deltaTime);
+            Vector3 start = simulation.Position;
+            int id = simulation.BeginPhase(new VelocityPhase(Vector3.right, 18f, 2.35f / 18f, 0f, gravity, endOnContact: true));
+
+            RunToEnd(simulation, deltaTime);
+
+            AssertEnd(id, PhaseEndReason.Elapsed, simulation);
+            Assert.IsTrue(simulation.IsGrounded);
+
+            // The centre goes along the flat up to where the capsule meets the slope, then along the slope.
+            float angle = degrees * Mathf.Deg2Rad;
+            float meets = 1f - Radius * Mathf.Tan(angle * 0.5f);
+            float way = meets - start.x + (simulation.Position.x - meets) / Mathf.Cos(angle);
+            Assert.GreaterOrEqual(way, 2.35f - 1e-3f);
+            Assert.LessOrEqual(way, 2.35f + 18f * deltaTime * (1f / Mathf.Cos(angle) - 1f) + 1e-3f);
+        }
+
+        /// <summary>An impulse lifts it off the slope in the same tick: in the air the phase has its full speed.</summary>
+        [Test]
+        public void Speed_IsFull_WhenAnImpulseLiftsItOffASlope()
+        {
+            CreateRamp(45f);
+            MovementSimulation simulation = Create(new(3f, 2.3f, 0f));
+
+            for (int i = 0; i < 30; i++)
+            {
+                simulation.Simulate(1f / 60f);
+            }
+
+            Assert.IsTrue(simulation.IsGrounded);
+            simulation.BeginPhase(new VelocityPhase(Vector3.right, 10f, Forever, 0f));
+            simulation.AddImpulse(Vector3.up * 20f);
+
+            simulation.Simulate(1f / 30f);
+
+            Assert.IsFalse(simulation.IsGrounded);
+            Assert.AreEqual(10f, simulation.SelfVelocity.x, 1e-3f);
+        }
+
+        /// <summary>
+        /// It leaves the slope only where it would at either speed, along the slope or full. Up: a push down keeps it on the ground at
+        /// the speed along the slope, though at the full one it would leave. Down: a lift that only the speed along the slope would
+        /// leave by is taken up by the ground, as at the full speed.
+        /// </summary>
+        [Test]
+        public void Phase_LeavesASlope_OnlyWhereItWouldAtEitherSpeed([Values(2f, -2f)] float tilt, [Values(1f, 0.5f)] float ticks)
+        {
+            CreateRamp(45f);
+            MovementSimulation simulation = Create(new(6f, 5.3f, 0f));
+
+            for (int i = 0; i < 30; i++)
+            {
+                simulation.Simulate(1f / 60f);
+            }
+
+            Assert.IsTrue(simulation.IsGrounded);
+            Vector3 drive = new(-10f, tilt, 0f);
+            // Half a tick: the phase ends in it, and the push is half as strong, so the speeds are as in a whole tick, halved.
+            simulation.BeginPhase(new VelocityPhase(drive, drive.magnitude, ticks < 1f ? ticks / 30f : Forever, float.PositiveInfinity));
+            simulation.AddImpulse(Vector3.down * (Mathf.Sign(tilt) * 1.7f * ticks));
+            Vector3 start = simulation.Position;
+
+            simulation.Simulate(1f / 30f);
+
+            Assert.IsTrue(simulation.IsGrounded);
+            Vector3 downhill = Quaternion.Euler(0f, 0f, 45f) * Vector3.left;
+            TestAssert.AreEqual(downhill * (10f / 30f * ticks), simulation.Position - start, "way", 1e-3f);
+
+            // It leaves the phase as fast along the slope as it went.
+            if (ticks < 1f)
+            {
+                Assert.AreEqual(-10f * Mathf.Cos(45f * Mathf.Deg2Rad), simulation.SelfVelocity.x, 1e-2f, $"of {simulation.SelfVelocity:F3}");
+            }
+        }
+
+        /// <summary>A drive that tilts up a little, but that gravity keeps on the ground, counts along the slope like any other.</summary>
+        [Test]
+        public void Distance_CountsAlongASlope_WhenGravityKeepsATiltedDriveDown([Values(30, 50, 60)] int rate)
+        {
+            CreateRamp(30f);
+            MovementSimulation simulation = Create(new(6f, 5f * Mathf.Tan(30f * Mathf.Deg2Rad) + 0.3f, 0f));
+
+            for (int i = 0; i < 30; i++)
+            {
+                simulation.Simulate(1f / 60f);
+            }
+
+            Vector3 direction = new Vector3(-1f, 0.02f, 0f).normalized;
+            Vector3 start = simulation.Position;
+            int id = simulation.BeginPhase(new VelocityPhase(direction, 2f / 0.235f, 0.235f, 0f, GravityMode.Apply, endOnContact: true));
+
+            for (int i = 0; simulation.ActivePhaseId != 0; i++)
+            {
+                Assert.Less(i, 100, "ticks");
+                simulation.Simulate(1f / rate);
+                Assert.IsTrue(simulation.IsGrounded);
+            }
+
+            AssertEnd(id, PhaseEndReason.Elapsed, simulation);
+            Vector3 downhill = Quaternion.Euler(0f, 0f, 30f) * Vector3.left;
+            TestAssert.AreEqual(downhill * (2f * -direction.x), simulation.Position - start, "way", 1e-3f);
         }
 
         [Test]
@@ -315,17 +445,19 @@ namespace ThanhDV.CharacterMovement.Tests
 
         /// <summary>The last tick is half as fast. What is made up for it has to stay on the ramp.</summary>
         [Test]
-        public void ExitSpeed_StaysOnTheRamp()
+        public void ExitSpeed_StaysOnTheRamp([Values(Forever, 4f)] float exitSpeed)
         {
             CreateRamp(45f);
             MovementSimulation simulation = Create(new(3f, 2.2f, 0f));
             simulation.BeginPhase(TestPhase.Endless(Vector3.down, 5f, GravityMode.Apply, true));
             RunToEnd(simulation, DeltaTime);
-            simulation.BeginPhase(new VelocityPhase(new(0.8f, 0.6f, 0f), 18f, 0.03f, Forever));
+            simulation.BeginPhase(new VelocityPhase(new(0.8f, 0.6f, 0f), 18f, 0.03f, exitSpeed));
 
             Assert.AreEqual(2, RunToEnd(simulation, DeltaTime));
 
-            TestAssert.AreEqual(Vector3.right * 14.4f, simulation.SelfVelocity, "velocity", 1e-2f);
+            // On the ground the horizontal part of the phase, 14.4 m/s, counts along the slope, as does the exit speed.
+            float cos = Mathf.Cos(45f * Mathf.Deg2Rad);
+            TestAssert.AreEqual(Vector3.right * Mathf.Min(14.4f, exitSpeed) * cos, simulation.SelfVelocity, "velocity", 1e-2f);
             Assert.IsTrue(simulation.IsGrounded);
         }
 

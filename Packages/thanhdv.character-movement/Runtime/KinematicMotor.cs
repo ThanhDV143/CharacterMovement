@@ -21,6 +21,9 @@ namespace ThanhDV.CharacterMovement
         /// <summary>What is left of the skin where two surfaces are too close for all of it.</summary>
         private const float NarrowSkin = 1e-3f;
 
+        /// <summary>A probe so short that only a surface that is in the skin already counts.</summary>
+        private const float InSkinOnly = 10f * MinMove;
+
         /// <summary>
         /// How much farther than its move a bare capsule on the ground is cast. The flatter it approaches a surface, the longer
         /// its way across the skin. Less, and a slow move along a bank wears the skin away unnoticed, until the character is
@@ -47,6 +50,9 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>How far ground ahead may be off the plane of the present ground and still count as the same slope.</summary>
         private const float EvenTolerance = 2e-3f;
+
+        /// <summary>A face built exactly as steep as the limit may come out a little steeper by rounding: it stays walkable.</summary>
+        private const float SlopeAngleTolerance = 0.01f;
 
         /// <summary>
         /// How far the look ahead past a steep bank leads at least, how closely it samples the floor there, and how closely the
@@ -86,6 +92,7 @@ namespace ThanhDV.CharacterMovement
         private readonly PhysicsScene physicsScene;
         private readonly float stepHeight;
         private readonly float minWalkableDot;
+        private readonly float maxSlopeTangent;
         private readonly int collisionMask;
         private Quaternion rotation;
         private Vector3 capOffset;
@@ -301,7 +308,8 @@ namespace ThanhDV.CharacterMovement
             Position = position;
             SetUp(settings.Up.normalized);
             stepHeight = settings.StepHeight;
-            minWalkableDot = Mathf.Cos(settings.MaxSlopeAngle * Mathf.Deg2Rad);
+            minWalkableDot = Mathf.Cos((settings.MaxSlopeAngle + SlopeAngleTolerance) * Mathf.Deg2Rad);
+            maxSlopeTangent = Mathf.Sqrt(Mathf.Max(0f, 1f - minWalkableDot * minWalkableDot)) / Mathf.Max(minWalkableDot, 0.01f);
             collisionMask = settings.CollisionMask;
         }
 
@@ -1157,16 +1165,22 @@ namespace ThanhDV.CharacterMovement
                 return velocity;
             }
 
+            bool isOnGround = grounded;
+
             // To all sides: a wall that the velocity hardly goes into would be reached far ahead only, or may have ended by then.
+            // So is a ceiling that slopes a little.
             Vector3 sideways = Vector3.Cross(Up, velocity);
             sideways = (sideways.magnitude > PlaneTolerance * velocity.magnitude ? sideways : Spines.GetSideways(Up, Up)).normalized;
+            Vector3 upward = Vector3.Cross(velocity, sideways).normalized;
             AddWalls(sideways, selfVelocity, stops, ref count);
             AddWalls(-sideways, selfVelocity, stops, ref count);
 
-            if (!grounded)
+            // On the ground only one that is in the skin already, however it slopes: the character does not rise into it. On the
+            // ground a ceiling is a crease with the floor, so the velocity follows the floor beneath it.
+            AddWalls(upward, selfVelocity, stops, ref count, isOnGround ? InSkinOnly : ContactMargin);
+
+            if (!isOnGround)
             {
-                Vector3 upward = Vector3.Cross(velocity, sideways).normalized;
-                AddWalls(upward, selfVelocity, stops, ref count);
                 AddWalls(-upward, selfVelocity, stops, ref count);
             }
 
@@ -1181,22 +1195,26 @@ namespace ThanhDV.CharacterMovement
         }
 
         /// <summary>Those that it touches in this direction.</summary>
+        /// <param name="distance">How far a surface may be beyond the skin and still count.</param>
         /// <returns>Whether there was one that is not among the planes yet.</returns>
-        private bool AddWalls(Vector3 direction, Vector3 selfVelocity, Vector3[] stops, ref int count)
+        private bool AddWalls(Vector3 direction, Vector3 selfVelocity, Vector3[] stops, ref int count, float distance = ContactMargin)
         {
             Vector3 place = Position;
             int contactsBefore = contactCount;
             int before = count;
             ForgetPlace();
             trackedIntent = resolvedVelocity = sideVelocity = fullVelocity = Vector3.zero;
-            MoveSubstep(selfVelocity, direction * ContactMargin, 0f, reach: GrazingReach);
+            MoveSubstep(selfVelocity, direction * distance, 0f, reach: GrazingReach);
+            bool isOnGround = grounded;
             Position = place;
             contactCount = contactsBefore;
             ForgetPlace();
 
             for (int i = 0; i < planeCount && count < stops.Length; i++)
             {
-                bool isKnown = false;
+                // On the ground a ceiling has become its crease with the floor. One parallel to the floor meets it nowhere: the velocity
+                // is horizontal there and the motor adds the climb, so the way leads along that ceiling, not into it.
+                bool isKnown = isOnGround && Vector3.Dot(planes[i], Up) < -PlaneTolerance;
 
                 for (int k = 0; k < count; k++)
                 {
@@ -1275,6 +1293,13 @@ namespace ThanhDV.CharacterMovement
             }
 
             float startHeight = Vector3.Dot(Position, Up);
+            Vector3 startPosition = Position;
+            Vector3 stood = standing.HasPoint ? standing.Point : Position - capOffset - groundNormal * (Radius + Skin);
+            Vector3 stoodNormal = groundNormal;
+
+            // The ground found next to the platform at the end is told as if it were here. Where the platform turns, the crest is left out.
+            bool startsGrounded = grounded && (!hasGroundLeft || toComeBefore == Vector3.zero);
+            stood += hasGroundLeft ? placeAtEnd.Value - Position : Vector3.zero;
 
             if (grounded && !hasGroundLeft && FindBankGuide(Vector3.ProjectOnPlane(selfMove, Up), carry, standing, out Vector3 carried, out Vector3 bankWall, out Vector3 bankAhead))
             {
@@ -1413,8 +1438,21 @@ namespace ThanhDV.CharacterMovement
                 // Never less than what counts as standing, or a character that cannot step would hover there.
                 float maxDrop = Mathf.Max(stepHeight + climbed, GroundTolerance);
 
+                // Past a crest a walkable slope may go down faster than any step: as far as it can have gone down on the way, from as
+                // high as it started. A platform is at its end pose already, so its carry is no way over the ground.
+                Vector3 way = Vector3.ProjectOnPlane(Position - startPosition - carry, Up);
+                float crestDrop = startsGrounded ? way.magnitude * maxSlopeTangent + climbed : 0f;
+
                 // Straight down only. Where a bank is in the way, the character falls along it like along any other obstacle.
-                if (FindGroundAt(Position, maxDrop, out Contact ground, out Vector3 snapNormal, out Contact blocker))
+                bool isFound = FindGroundAt(Position, Mathf.Max(maxDrop, crestDrop), out Contact ground, out Vector3 snapNormal, out Contact blocker);
+
+                if (isFound && ground.Distance > maxDrop && !GoesOnFrom(stood, stoodNormal, ground, snapNormal, way.normalized))
+                {
+                    isFound = false;
+                    blocker = default;
+                }
+
+                if (isFound)
                 {
                     Position -= Up * ground.Distance;
                     snapped -= Up * ground.Distance;
@@ -1423,7 +1461,7 @@ namespace ThanhDV.CharacterMovement
                     groundNormal = snapNormal;
                     ApplyGroundContact();
                 }
-                else if (blocker.Collider != null)
+                else if (blocker.Collider != null && blocker.Distance <= maxDrop)
                 {
                     Vector3 before = Position;
                     Position -= Up * blocker.Distance;
@@ -1475,6 +1513,67 @@ namespace ThanhDV.CharacterMovement
             }
 
             return Vector3.zero;
+        }
+
+        /// <summary>
+        /// Whether the ground found at the end goes on from where the character touched the ground at the start, also an edge it
+        /// stood on, with no gap or drop between. Along the way there is ground at least every so far, and each place joins the one
+        /// before: as over a crest, where the face of the next passes no lower than the one before, or as into a hollow, where the
+        /// next lies no lower than the face of the one before. A drop is neither. And beyond where it touches the ground goes on too,
+        /// so that is no edge above a drop either.
+        /// </summary>
+        private bool GoesOnFrom(Vector3 stood, Vector3 stoodNormal, in Contact ground, Vector3 normal, Vector3 heading)
+        {
+            Vector3 touches = ground.HasPoint ? ground.Point : Position - Up * ground.Distance - capOffset - normal * (Radius + Skin);
+
+            // Where it touches the very edge it stood on, only the ground beyond counts.
+            if ((touches - stood).sqrMagnitude > LedgeProbe * LedgeProbe)
+            {
+                // The round bottom bridges a gap this wide within the tolerance, so a wider one holds one of these places. On a slope
+                // the gap counts along it, and the tolerance across it is less by as much.
+                float reached = Vector3.Dot(touches - stood, heading);
+                int count = Mathf.CeilToInt(reached * Mathf.Pow(1f + maxSlopeTangent * maxSlopeTangent, 0.75f) / (2f * Mathf.Sqrt(2f * Radius * GroundTolerance)));
+                float step = reached / Mathf.Max(count, 1);
+                float rise = step * maxSlopeTangent;
+                Vector3 last = stood;
+
+                // The face where it stood, unless the round bottom touched an edge there: then the normal is that of neither face.
+                Vector3 lastNormal = TryFindNearestRay(stood + Up * LedgeProbe, -Up, 2f * LedgeProbe, out RaycastHit face) && Vector3.Dot(face.normal, stoodNormal) >= 0.9999f
+                    ? stoodNormal : Vector3.zero;
+
+                for (int i = 1; i < count; i++)
+                {
+                    // As far up and down as the steepest walkable slope goes.
+                    if (!TryFindNearestRay(last + heading * step + Up * (rise + LedgeProbe), -Up, 2f * rise + LedgeProbe + GroundTolerance, out RaycastHit hit)
+                        || !IsWalkable(hit.normal) || !Joins(last, lastNormal, hit.point, hit.normal))
+                    {
+                        return false;
+                    }
+
+                    last = hit.point;
+                    lastNormal = hit.normal;
+                }
+
+                if (!Joins(last, lastNormal, touches, normal))
+                {
+                    return false;
+                }
+            }
+
+            // Beyond, the ground goes on from where it touches, no lower.
+            Vector3 ahead = touches + heading * LedgeProbe + Up * LedgeProbe;
+            return TryFindNearestRay(ahead, -Up, LedgeProbe * (2f + maxSlopeTangent), out RaycastHit beyond) && IsWalkable(beyond.normal)
+                && Vector3.Dot(beyond.point - touches, beyond.normal) / Vector3.Dot(Up, beyond.normal) >= -GroundTolerance;
+        }
+
+        /// <summary>
+        /// Whether ground at one place goes on to the next without a drop: the face of the next passes no lower than the first, or
+        /// the next lies no lower than the face of the first, if that is known. Both within the tolerance.
+        /// </summary>
+        private bool Joins(Vector3 from, Vector3 fromNormal, Vector3 to, Vector3 toNormal)
+        {
+            return Vector3.Dot(to - from, toNormal) / Vector3.Dot(Up, toNormal) >= -GroundTolerance
+                || (fromNormal != Vector3.zero && Vector3.Dot(to - from, fromNormal) / Vector3.Dot(Up, fromNormal) >= -GroundTolerance);
         }
 
         private bool IsSteepBank(Vector3 normal)
@@ -3389,7 +3488,18 @@ namespace ThanhDV.CharacterMovement
             float height = LedgeProbe * (2f + outward.magnitude / upward);
             Vector3 origin = contact.Point - outward.normalized * LedgeProbe + Up * height;
 
-            if (!contact.Collider.Raycast(new Ray(origin, -Up), out RaycastHit hit, height + 2f * LedgeProbe) || !IsWalkable(hit.normal))
+            if (!contact.Collider.Raycast(new Ray(origin, -Up), out RaycastHit hit, height + 2f * LedgeProbe))
+            {
+                return false;
+            }
+
+            // Lower than the edge: maybe a face that another collider covers, where two meet at that edge. Then that one is the ground.
+            if (Vector3.Dot(hit.point - contact.Point, Up) < -ContactMargin && !TryFindNearestRay(origin, -Up, height + 2f * LedgeProbe, out hit))
+            {
+                return false;
+            }
+
+            if (!IsWalkable(hit.normal))
             {
                 return false;
             }

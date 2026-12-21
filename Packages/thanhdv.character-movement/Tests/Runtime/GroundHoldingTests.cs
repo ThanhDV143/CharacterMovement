@@ -2,6 +2,8 @@ using System;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.Profiling;
+using UnityEngine.SceneManagement;
+using Object = UnityEngine.Object;
 
 namespace ThanhDV.CharacterMovement.Tests
 {
@@ -224,6 +226,323 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.AreEqual(1, CountAllocations(() => kept = new object[100]), "control");
             Assert.IsNotNull(kept);
             Assert.AreEqual(0, CountAllocations(Run));
+        }
+
+        /// <summary>
+        /// A character that cannot step still keeps to the ground over a crest, onto a slope that goes down from there, as fast as
+        /// it runs, also over one of two faces, and no higher than it would rest there. But the ground does not lead it down a drop or
+        /// across a gap, also not onto a slope that goes on from below a drop: it leaves the ground at the edge.
+        /// </summary>
+        [Test]
+        public void Crest_IsFollowed_WithoutStepping(
+            [Values("20", "30", "45", "50", "20 then 45", "up 45 then down 45", "20 shelf 45 back to 20", "drop 200 mm", "drop 80 mm", "gap 180 mm onto 45", "drop 150 mm onto 45")]
+            string course, [Values(30, 50, 60)] int rate, [Values] bool isMesh, [Values(7f, 18f)] float speed)
+        {
+            (Vector3 start, float degrees, float length)[] faces = CreateCourse(course, isMesh, null, out Mesh mesh, out float edge);
+            bool isCrest = !course.Contains("mm");
+            MovementSimulation simulation = new(new KinematicMotor(PhysicsScene, Radius, Height, new(-3f, Foot, 0f), new KinematicMotorSettings { StepHeight = 0f }),
+                Gravity);
+            MovementInput input = new() { Move = Vector3.right, Speed = speed };
+            float deltaTime = 1f / rate;
+            int airborne = 0;
+            simulation.Simulate(deltaTime, input);
+            float flat = simulation.Position.y;
+            float lowest = float.PositiveInfinity;
+            float highest = float.NegativeInfinity;
+
+            for (int i = 0; i < 2 * rate && simulation.Position.x < 4f; i++)
+            {
+                simulation.Simulate(deltaTime, input);
+                Vector3 at = simulation.Position;
+                highest = Mathf.Max(highest, at.y - flat - GetRestingHeight(faces, at.x));
+
+                // Before it leaves, it may roll over the edge on its round bottom, no lower.
+                if (simulation.IsGrounded && airborne == 0 && at.x > edge)
+                {
+                    float reach = Radius + KinematicMotor.Skin;
+                    float beyond = at.x - edge;
+                    lowest = Mathf.Min(lowest, at.y - flat - (Mathf.Sqrt(Mathf.Max(0f, reach * reach - beyond * beyond)) - reach));
+                }
+
+                airborne += simulation.IsGrounded ? 0 : 1;
+            }
+
+            Object.Destroy(mesh);
+
+            if (isCrest)
+            {
+                Assert.AreEqual(0, airborne);
+                Assert.Greater(simulation.Position.x, 3f);
+                Assert.Less(highest, 0.01f, "m over where it would rest");
+            }
+            else
+            {
+                Assert.Greater(airborne, 0, "no slope from here");
+                Assert.Greater(lowest, -1e-3f, "m below the edge before it left the ground");
+            }
+        }
+
+        /// <summary>The same on a platform that moves, also one that goes down.</summary>
+        [Test]
+        public void Crest_IsFollowed_OnAMovingPlatform([Values("ahead", "back", "down")] string motion, [Values(30, 60)] int rate)
+        {
+            GameObject platform = new("Platform");
+            SceneManager.MoveGameObjectToScene(platform, Scene);
+            CreateCourse("30", false, platform.transform, out _, out _);
+            MovementSimulation simulation = new(new KinematicMotor(PhysicsScene, Radius, Height, new(-3f, Foot, 0f), new KinematicMotorSettings { StepHeight = 0f }),
+                Gravity);
+            MovementInput input = new() { Move = Vector3.right, Speed = 18f };
+            Vector3 velocity = motion == "ahead" ? Vector3.right * 3f : motion == "back" ? Vector3.left * 3f : Vector3.down * 6f;
+            float deltaTime = 1f / rate;
+            Vector3[] carry = new Vector3[1];
+            int airborne = 0;
+            simulation.Simulate(deltaTime, input);
+
+            for (int i = 0; i < 2 * rate && simulation.Position.x - platform.transform.position.x < 4f; i++)
+            {
+                carry[0] = velocity * deltaTime;
+                platform.transform.position += carry[0];
+                Physics.SyncTransforms();
+                simulation.Simulate(deltaTime, input, carry);
+                airborne += simulation.IsGrounded ? 0 : 1;
+            }
+
+            Assert.AreEqual(0, airborne);
+            Assert.Greater(simulation.Position.x - platform.transform.position.x, 3f);
+        }
+
+        /// <summary>
+        /// Also where it gets past all of it in one tick, the ground does not lead it across a gap on the way or down a drop. Past a
+        /// peak only as a mesh: the end of the box going up would fill the gap.
+        /// </summary>
+        [TestCase("gap 300 mm before 45", false)]
+        [TestCase("gap 300 mm before 45", true)]
+        [TestCase("gap 220 mm past a crest", false)]
+        [TestCase("gap 220 mm past a crest", true)]
+        [TestCase("gap 220 mm past a peak", true)]
+        [TestCase("gap 166 mm past a crest", false)]
+        [TestCase("gap 166 mm past a crest", true)]
+        [TestCase("gap 116 mm on 45", false)]
+        [TestCase("gap 116 mm on 45", true)]
+        [TestCase("drop 20 mm", false)]
+        [TestCase("drop 20 mm", true)]
+        [TestCase("drop 20 mm within 45", false)]
+        [TestCase("drop 20 mm within 45", true)]
+        public void Crest_DoesNotLeadAcrossAGap_InOneTick(string course, bool isMesh)
+        {
+            MovementResult result = MoveOnce(course, isMesh, out float across, out float way);
+
+            Assert.IsNull(result.Support, "on the ground");
+            Assert.Greater(across, 0.9f * way, "m across");
+        }
+
+        /// <summary>
+        /// A crest of several faces is followed in one tick too: with a level shelf among them, with a hollow just before, or at the
+        /// top of a slope that goes up. In the hollow it is known from the face it stood on that the ground goes on.
+        /// </summary>
+        [Test]
+        public void Crest_IsFollowed_InOneTick([Values("20 shelf 45 back to 20", "hollow after 39", "v 45 then down 45", "up 20 then down 45")] string course,
+            [Values] bool isMesh)
+        {
+            MovementResult result = MoveOnce(course, isMesh, out float across, out float way);
+
+            Assert.IsNotNull(result.Support, "on the ground");
+            Assert.Greater(across, 0.9f * way, "m across");
+        }
+
+        /// <summary>One tick across the course from where it stands, as far as it would go across with nothing in the way.</summary>
+        private MovementResult MoveOnce(string course, bool isMesh, out float across, out float way)
+        {
+            CreateCourse(course, isMesh, null, out Mesh mesh, out _);
+            float reach = Radius + KinematicMotor.Skin;
+            float lift = Height * 0.5f - Radius;
+            Vector3 start = new(0f, Foot, 0f);
+            float speed = 18f;
+            int rate = 30;
+
+            switch (course)
+            {
+                case "gap 220 mm past a crest" or "gap 220 mm past a peak" or "gap 166 mm past a crest":
+                    // On the corner. Then where a gap 235 mm along the slope would fit between rays 179 mm apart across.
+                    start = new(0.15f, (course.Contains("peak") ? 0.5f : 0f) + Mathf.Sqrt(reach * reach - 0.15f * 0.15f) + lift, 0f);
+                    speed = course.Contains("166") ? 14.7f : 18f;
+                    break;
+                case "drop 20 mm":
+                    speed = 7f;
+                    rate = 60;
+                    break;
+                case "gap 116 mm on 45":
+                    // 8 mm above where it would rest, as near as it still stands.
+                    start = new(0.286378f, -0.286378f + reach * Mathf.Sqrt(2f) + lift + 0.008f, 0f);
+                    speed = 11.34f;
+                    break;
+                case "drop 20 mm within 45":
+                    start.x = -0.005f;
+                    speed = 15f;
+                    break;
+                case "20 shelf 45 back to 20" or "v 45 then down 45":
+                    start.x = -0.005f;
+                    speed = 16.5f;
+                    break;
+                case "hollow after 39":
+                    // 8 mm above where it would rest on the first face, touching it at x = 0.
+                    start = new(0.253001f, 0.824252f, 0f);
+                    speed = 7.2f;
+                    break;
+                case "up 20 then down 45":
+                    float tilt = 20f * Mathf.Deg2Rad;
+                    start = new(-0.25f, 0.5f - 0.25f * Mathf.Tan(tilt) + reach / Mathf.Cos(tilt) + lift + 0.001f, 0f);
+                    break;
+            }
+
+            KinematicMotor motor = new(PhysicsScene, Radius, Height, start, new KinematicMotorSettings { StepHeight = 0f });
+
+            // Not where it hovers: a tick would take it down.
+            if (course is not ("gap 116 mm on 45" or "hollow after 39"))
+            {
+                Assert.IsNotNull(motor.Move(new MovementRequest(), DeltaTime).Support, "on the ground at the start");
+                start = motor.Position;
+            }
+
+            way = speed / rate;
+            MovementResult result = motor.Move(new MovementRequest { SelfVelocity = Vector3.right * speed }, 1f / rate);
+            across = motor.Position.x - start.x;
+            Object.Destroy(mesh);
+            return result;
+        }
+
+        /// <summary>
+        /// The faces of a course across x: where each begins, how steeply it goes down and how long it is. The upper floor ends at
+        /// <paramref name="edge"/>.
+        /// </summary>
+        private (Vector3 start, float degrees, float length)[] CreateCourse(string course, bool isMesh, Transform parent, out Mesh mesh, out float edge)
+        {
+            edge = course is "up 45 then down 45" or "gap 220 mm past a peak" ? -0.5f : course == "up 20 then down 45" ? -0.5f / Mathf.Tan(20f * Mathf.Deg2Rad) : 0f;
+            (Vector3, float, float) floor = (new Vector3(-10f, 0f, 0f), 0f, 10f + edge);
+            float angle = 20f * Mathf.Deg2Rad;
+            (Vector3 start, float degrees, float length)[] faces = course switch
+            {
+                "20 then 45" => new[] { floor, (Vector3.zero, 20f, 0.25f / Mathf.Cos(angle)), (new Vector3(0.25f, -0.25f * Mathf.Tan(angle), 0f), 45f, 20f) },
+                "drop 200 mm" => new[] { floor, (Vector3.down * 0.2f, 0f, 20f) },
+                "drop 80 mm" => new[] { floor, (Vector3.down * 0.08f, 0f, 20f) },
+                "gap 180 mm onto 45" => new[] { floor, (new Vector3(0.18f, -0.18f, 0f), 45f, 20f) },
+                "drop 150 mm onto 45" => new[] { floor, (Vector3.down * 0.15f, 45f, 20f) },
+                "up 45 then down 45" => new[] { floor, (Vector3.left * 0.5f, -45f, 0.5f / Mathf.Cos(45f * Mathf.Deg2Rad)), (Vector3.up * 0.5f, 45f, 20f) },
+                "gap 220 mm past a crest" => new[] { floor, (Vector3.zero, 45f, 0.24f / Mathf.Cos(45f * Mathf.Deg2Rad)), (new Vector3(0.46f, -0.46f, 0f), 45f, 20f) },
+                "gap 166 mm past a crest" => new[] { floor, (Vector3.zero, 45f, 0.18f / Mathf.Cos(45f * Mathf.Deg2Rad)), (new Vector3(0.346f, -0.346f, 0f), 45f, 20f) },
+                "gap 220 mm past a peak" => new[]
+                {
+                    floor, (Vector3.left * 0.5f, -45f, 0.5f / Mathf.Cos(45f * Mathf.Deg2Rad)), (Vector3.up * 0.5f, 45f, 0.24f / Mathf.Cos(45f * Mathf.Deg2Rad)),
+                    (new Vector3(0.46f, 0.04f, 0f), 45f, 20f),
+                },
+                "gap 300 mm before 45" => new[] { floor, (Vector3.right * 0.3f, 45f, 20f) },
+                "gap 116 mm on 45" => new[] { (new Vector3(-2f, 2f, 0f), 45f, 2.131f * Mathf.Sqrt(2f)), (new Vector3(0.247f, -0.255f, 0f), 45f, 20f) },
+                "drop 20 mm within 45" => new[]
+                {
+                    floor, (Vector3.zero, 45f, 0.08f * Mathf.Sqrt(2f)), (new Vector3(0.08f, -0.1f, 0f), 45f, 0.08f * Mathf.Sqrt(2f)),
+                    (new Vector3(0.16f, -0.18f, 0f), Mathf.Atan(0.5f) * Mathf.Rad2Deg, 0.04f * Mathf.Sqrt(1.25f)), (new Vector3(0.2f, -0.2f, 0f), 45f, 20f),
+                },
+                "20 shelf 45 back to 20" => CreateShelf(floor),
+                "hollow after 39" => new[]
+                {
+                    (new Vector3(-2f, 1.6f, 0f), Mathf.Atan(0.8f) * Mathf.Rad2Deg, 2.05f * Mathf.Sqrt(1.64f)),
+                    (new Vector3(0.05f, -0.04f, 0f), Mathf.Atan(0.5f) * Mathf.Rad2Deg, 0.02f * Mathf.Sqrt(1.25f)),
+                    (new Vector3(0.07f, -0.05f, 0f), Mathf.Atan(1.1f) * Mathf.Rad2Deg, 20f),
+                },
+                "v 45 then down 45" => new[]
+                {
+                    floor, (Vector3.zero, 45f, 0.095f * Mathf.Sqrt(2f)), (new Vector3(0.095f, -0.095f, 0f), -45f, 0.075f * Mathf.Sqrt(2f)),
+                    (new Vector3(0.17f, -0.02f, 0f), 45f, 20f),
+                },
+                "up 20 then down 45" => new[]
+                {
+                    floor, (Vector3.left * (0.5f / Mathf.Tan(20f * Mathf.Deg2Rad)), -20f, 0.5f / Mathf.Sin(20f * Mathf.Deg2Rad)), (Vector3.up * 0.5f, 45f, 20f),
+                },
+                "drop 20 mm" => new[] { floor, (Vector3.down * 0.02f, 0f, 20f) },
+                _ => new[] { floor, (Vector3.zero, float.Parse(course), 20f) },
+            };
+            mesh = null;
+
+            if (isMesh)
+            {
+                Vector3[] vertices = new Vector3[faces.Length * 4];
+                int[] triangles = new int[faces.Length * 6];
+
+                for (int i = 0; i < faces.Length; i++)
+                {
+                    Vector3 end = faces[i].start + Quaternion.Euler(0f, 0f, -faces[i].degrees) * Vector3.right * faces[i].length;
+                    vertices[i * 4] = faces[i].start + Vector3.back * 4f;
+                    vertices[i * 4 + 1] = faces[i].start + Vector3.forward * 4f;
+                    vertices[i * 4 + 2] = end + Vector3.forward * 4f;
+                    vertices[i * 4 + 3] = end + Vector3.back * 4f;
+                    int[] quad = { 0, 1, 2, 0, 2, 3 };
+
+                    for (int k = 0; k < 6; k++)
+                    {
+                        triangles[i * 6 + k] = i * 4 + quad[k];
+                    }
+                }
+
+                mesh = new() { vertices = vertices, triangles = triangles };
+                GameObject ground = new("Ground");
+                SceneManager.MoveGameObjectToScene(ground, Scene);
+                ground.AddComponent<MeshCollider>().sharedMesh = mesh;
+            }
+            else
+            {
+                foreach ((Vector3 start, float degrees, float length) in faces)
+                {
+                    Quaternion down = Quaternion.Euler(0f, 0f, -degrees);
+                    CreateBox(start + down * new Vector3(length * 0.5f, -0.5f, 0f), new(length, 1f, 8f), down).transform.SetParent(parent, true);
+                }
+            }
+
+            Physics.SyncTransforms();
+            return faces;
+        }
+
+        /// <summary>Down 20 degrees for 20 mm across, level, down 45 degrees back to the first slope and on along it.</summary>
+        private static (Vector3 start, float degrees, float length)[] CreateShelf((Vector3 start, float degrees, float length) floor)
+        {
+            float slope = Mathf.Tan(20f * Mathf.Deg2Rad);
+            float shelf = -0.02f * slope;
+            float meet = (0.2f + shelf) / (1f - slope);
+            return new[]
+            {
+                floor, (Vector3.zero, 20f, 0.02f / Mathf.Cos(20f * Mathf.Deg2Rad)), (new Vector3(0.02f, shelf, 0f), 0f, 0.18f),
+                (new Vector3(0.2f, shelf, 0f), 45f, (meet - 0.2f) * Mathf.Sqrt(2f)), (new Vector3(meet, -meet * slope, 0f), 20f, 20f),
+            };
+        }
+
+        /// <summary>How much higher than on the flat the centre rests at x, on a face or on the end of one.</summary>
+        private static float GetRestingHeight((Vector3 start, float degrees, float length)[] faces, float x)
+        {
+            float reach = Radius + KinematicMotor.Skin;
+            float highest = float.NegativeInfinity;
+
+            foreach ((Vector3 start, float degrees, float length) in faces)
+            {
+                float angle = degrees * Mathf.Deg2Rad;
+                Vector3 end = start + new Vector3(Mathf.Cos(angle), -Mathf.Sin(angle), 0f) * length;
+
+                // On the face the round bottom touches it that far behind the centre.
+                float touch = x - reach * Mathf.Sin(angle);
+
+                if (touch >= start.x && touch <= end.x)
+                {
+                    highest = Mathf.Max(highest, start.y - (touch - start.x) * Mathf.Tan(angle) + reach * Mathf.Cos(angle));
+                }
+
+                foreach (Vector3 corner in new[] { start, end })
+                {
+                    if (Mathf.Abs(x - corner.x) <= reach)
+                    {
+                        highest = Mathf.Max(highest, corner.y + Mathf.Sqrt(reach * reach - (x - corner.x) * (x - corner.x)));
+                    }
+                }
+            }
+
+            return highest - reach;
         }
 
         // GC.GetAllocatedBytesForCurrentThread always tells 0 in the editor.

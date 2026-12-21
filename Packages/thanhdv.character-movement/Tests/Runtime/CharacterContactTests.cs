@@ -1651,32 +1651,60 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>
-        /// The ceiling comes down to the right and is in the skin of the head already. One that does so by a few degrees only is
-        /// not seen, and the next tick keeps the character out of it like on any other move.
+        /// The ceiling comes down to the right, or up, and is in the skin of the head already, also one that does so by a degree
+        /// only. Nothing is left towards it or the other one. Where it goes up, all is left as without a ceiling.
         /// </summary>
         [UnityTest]
-        public IEnumerator Phase_LeavesNothingTowardsACeiling_WhenItGlancesOffAnother([Values(10f, 30f)] float slope)
+        public IEnumerator Phase_LeavesNothingTowardsACeiling_WhenItGlancesOffAnother([Values(1f, 3f, 5f, 10f, 30f, -3f, -10f)] float slope)
         {
-            CreateFloor();
             Quaternion rotation = Quaternion.Euler(0f, 0f, -slope);
-            CreateBox(Vector3.up * 1.4f + rotation * Vector3.up * (Radius + 0.00495f + 0.5f), new(4f, 1f, 60f)).transform.rotation = rotation;
-            Physics.SyncTransforms();
-            CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(-0.799557f, 0f, 0.268060f));
-            movers[1].Frozen = true;
-            Vector3 velocity = Vector3.zero;
-            yield return Run(movers, 3, tick =>
+            Vector3 free = Vector3.zero;
+
+            for (int run = 0; run < 2; run++)
             {
-                if (tick == 2)
+                CreateFloor();
+
+                if (run == 1)
                 {
-                    movers[0].TryBeginPhase(new VelocityPhase(Vector3.forward, 14.4f, 0.2f, float.PositiveInfinity, GravityMode.Ignore, EntryVelocity.Drop, endOnContact: true), 0, out int _);
+                    CreateBox(Vector3.up * 1.4f + rotation * Vector3.up * (Radius + 0.00499f + 0.5f), new(4f, 1f, 60f)).transform.rotation = rotation;
+                    Physics.SyncTransforms();
                 }
-                else if (tick == 3)
+
+                CharacterMover[] movers = CreateMovers(false, Vector3.zero, new(-0.799557f, 0f, 0.268060f));
+                movers[1].Frozen = true;
+                Vector3 velocity = Vector3.zero;
+                yield return Run(movers, 3, tick =>
                 {
-                    velocity = movers[0].Velocity;
+                    if (tick == 2)
+                    {
+                        movers[0].TryBeginPhase(new VelocityPhase(Vector3.forward, 14.4f, 0.2f, float.PositiveInfinity, GravityMode.Ignore, EntryVelocity.Drop, endOnContact: true), 0,
+                            out int _);
+                    }
+                    else if (tick == 3)
+                    {
+                        velocity = movers[0].Velocity;
+                    }
+                }, new Watched());
+                Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+                Vector3 away = Vector3.ProjectOnPlane(GetPlace(movers[0]) - GetPlace(movers[1]), Vector3.up).normalized;
+                DestroyAll();
+
+                if (run == 0)
+                {
+                    free = velocity;
+                    Assert.Greater(free.x, 0.1f, "without a ceiling it goes on to the right");
+                    continue;
                 }
-            }, new Watched());
-            Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
-            Assert.Less(velocity.x, 0.01f, $"towards the ceiling, of {velocity:F3}");
+
+                Assert.LessOrEqual(Vector3.Dot(velocity, rotation * Vector3.up), 1e-4f, $"into the ceiling, of {velocity:F4}");
+                Assert.GreaterOrEqual(Vector3.Dot(velocity, away), -1e-4f, $"into the other one, of {velocity:F4}");
+                Assert.AreEqual(0f, velocity.y, 1e-4f, $"along the floor, beneath the ceiling, of {velocity:F4}");
+
+                if (slope < 0f)
+                {
+                    TestAssert.AreEqual(free, velocity, "as without a ceiling", 1e-3f);
+                }
+            }
         }
 
         /// <summary>The head clears the beam by a little more than the skin, so only a way up would meet its edge.</summary>
