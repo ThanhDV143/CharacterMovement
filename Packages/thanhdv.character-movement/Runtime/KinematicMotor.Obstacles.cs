@@ -129,15 +129,16 @@ namespace ThanhDV.CharacterMovement
 
             MoveUnhindered(request, deltaTime);
             SetFrameFilter(FrameFilter.AllButOne, platform);
-            bool isMet = TryFindMeeting(platform, Vector3.zero, out float share, out Vector3 place, out Contact met);
-            bool isFloor = isMet && KeepsGround && !stood && Vector3.Dot(request.SelfVelocity, Up) < 0f && IsGroundAt(place, ref met, out normal);
+            bool isMet = TryFindMeeting(platform, Vector3.zero, out float share, out Vector3 place, out Contact met, out Vector3 way);
+            // Also where the platform rises faster than the character: then it comes from below.
+            bool isFloor = isMet && KeepsGround && !stood && Vector3.Dot(way, Up) < 0f && IsGroundAt(place, ref met, out normal);
 
             // On an edge, whether the character gets a hold depends on where the platform ends up.
             bool isLanding = isFloor && IsWalkable(met.Normal);
 
             // What is low enough to step on is none, and neither is a floor.
             bool isWall = isMet && !isFloor && (!KeepsGround || !IsWalkable(met.Normal))
-                && (!stood || TryFindMeeting(platform, Up * stepHeight, out _, out _, out _));
+                && (!stood || TryFindMeeting(platform, Up * stepHeight, out _, out _, out _, out _));
             SetFrameFilter(FrameFilter.None);
 
             if (!isMet && TryStayUnhindered(platform, stood))
@@ -278,7 +279,8 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>When the character meets the platform on the way that it has just gone, as a share of the tick.</summary>
         /// <param name="place">Where it is then, next to the platform at the end of its way.</param>
-        private bool TryFindMeeting(MovingPlatform platform, Vector3 offset, out float share, out Vector3 place, out Contact contact)
+        /// <param name="way">Where it was going then, as seen from the platform.</param>
+        private bool TryFindMeeting(MovingPlatform platform, Vector3 offset, out float share, out Vector3 place, out Contact contact, out Vector3 way)
         {
             for (int i = 1; i < trailCount; i++)
             {
@@ -293,12 +295,13 @@ namespace ThanhDV.CharacterMovement
                     share = Mathf.Lerp(time, nextTime, contact.Distance / length);
                     place += move * (contact.Distance / length);
                     contact.Distance = 0f;
+                    way = move;
                     return true;
                 }
             }
 
             share = 0f;
-            place = default;
+            place = way = default;
             contact = default;
             return false;
         }

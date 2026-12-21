@@ -75,6 +75,10 @@ namespace ThanhDV.CharacterMovement
         private const float MinLean = 1e-4f;
         private const int MaxLeanSteps = 64;
         private const int FinerLeanSteps = 4;
+
+        /// <summary>How far a straight piece of a climb over an edge may lie below the curve, and how often a piece is halved at most.</summary>
+        private const float MaxClimbSag = 2.5e-4f;
+        private const int MaxClimbSplits = 5;
         private const int MaxSlideIterations = 6;
 
         /// <summary>One more for the wall on the platform.</summary>
@@ -655,6 +659,9 @@ namespace ThanhDV.CharacterMovement
         private bool FindMountedWall(Vector3 place, Vector3 direction, float distance, float reach, bool onGround, Vector3 toComeBefore, Vector3 turnToCome, out Contact step, out Contact wall)
         {
             step = wall = default;
+            Vector3 start = place;
+            Contact riser = default;
+            Vector3 riserAt = Vector3.zero;
 
             for (int i = 0; i <= MaxStepAttempts && FindContactWhileLeaning(place, direction, distance, toComeBefore, turnToCome, reach, out wall); i++)
             {
@@ -665,14 +672,84 @@ namespace ThanhDV.CharacterMovement
 
                 if (!isStep)
                 {
-                    return true;
+                    // Met at the height that the climb reaches only at the end. It may pass below while it is still lower.
+                    return i != 1 || IsOnClimb(start, riserAt, riser, direction, distance, toComeBefore, turnToCome, ref wall);
                 }
 
                 step = i == 0 ? wall : step;
+                riser = wall;
+                riserAt = at;
                 place += raise;
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Whether what the walk meets up a step at the height of the end of the climb is in the way of the climb itself. That rises
+        /// as the round bottom rolls up over the edge, so only from where the wall was met on: before, the way was free even higher
+        /// up, and before the riser it was free at the height of the walk. The climb is followed in straight pieces, each lifted by how
+        /// far it lies below the curve. False when it passes. What it meets from below keeps it from climbing on: there the step
+        /// stops it.
+        /// </summary>
+        /// <param name="riserAt">Where it met the riser, leaning as it was then.</param>
+        private bool IsOnClimb(Vector3 place, Vector3 riserAt, Contact riser, Vector3 direction, float distance, Vector3 toComeBefore, Vector3 turnToCome, ref Contact wall)
+        {
+            float rest = distance - riser.Distance;
+            float from = Mathf.Max(0f, wall.Distance - riser.Distance);
+
+            if (rest <= MinMove || GetRaise(from) >= GetRaise(rest) - MinMove)
+            {
+                return true;
+            }
+
+            if (!IsMetOn(from, rest, MaxClimbSplits, out Contact met))
+            {
+                return false;
+            }
+
+            if (Vector3.Dot(met.Normal, Up) < -PlaneTolerance)
+            {
+                float at = met.Distance;
+                met = riser;
+                met.Distance = at;
+            }
+
+            wall = met;
+            return true;
+
+            // A piece that lies too far below the curve is halved, and the earlier half is followed first.
+            bool IsMetOn(float a, float b, int splits, out Contact contact)
+            {
+                float sag = GetSag(a, b);
+
+                if (sag > MaxClimbSag && splits > 0)
+                {
+                    float middle = 0.5f * (a + b);
+                    return IsMetOn(a, middle, splits - 1, out contact) || IsMetOn(middle, b, splits - 1, out contact);
+                }
+
+                float lift = 2f * sag + ContactMargin;
+                Vector3 begin = direction * a + Up * (GetRaise(a) + lift);
+                Vector3 chord = direction * b + Up * (GetRaise(b) + lift) - begin;
+                float length = chord.magnitude;
+                Vector3 before = Vector3.Lerp(toComeBefore, turnToCome, (riser.Distance + a) / distance);
+                Vector3 after = Vector3.Lerp(toComeBefore, turnToCome, (riser.Distance + b) / distance);
+
+                if (!FindContactWhileLeaning(place + direction * riser.Distance + begin, chord / length, length, before, after, Skin, out contact))
+                {
+                    return false;
+                }
+
+                contact.Distance = riser.Distance + a + (b - a) * contact.Distance / length;
+                return true;
+            }
+
+            // No walk, or one too short to tell from none, would count as all the way up. A tenth of a millimetre on is a hair higher,
+            // so on the safe side.
+            float GetRaise(float walked) => GetRaiseOver(riserAt, riser, direction * Mathf.Max(walked, 1e-4f));
+
+            float GetSag(float a, float b) => Mathf.Max(0f, GetRaise(0.5f * (a + b)) - 0.5f * (GetRaise(a) + GetRaise(b)));
         }
 
         /// <summary>

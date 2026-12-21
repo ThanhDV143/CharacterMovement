@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -825,6 +826,181 @@ namespace ThanhDV.CharacterMovement.Tests
 
             Assert.IsFalse(result.IntentBlocked);
             Assert.Less(rider.Position.x, Arm + 0.1f);
+        }
+
+        /// <summary>
+        /// A beam on the platform, above a step there that is lower than the head at the end of the climb. The capsule rolls up over the
+        /// edge as it goes, so it passes below the beam before it is that high. The wall behind stops the carry alone.
+        /// </summary>
+        [Test]
+        public void MountedStep_DashClearsABeamBeforeReachingItsClimbHeight([Values(false, true)] bool hasBeam)
+        {
+            const float deltaTime = 1f / 30f;
+            Vector3 carry = Vector3.back * 0.06f;
+            Vector3 walk = new(0.105f, 0f, 0.208f);
+            BoxCollider floor = CreateBox(new(0f, -0.5f, 0f), new(12f, 1f, 12f));
+            floor.gameObject.AddComponent<Rigidbody>().isKinematic = true;
+            CreateBox(new(2.351f, 0.09f, 0f), new(4f, 0.18f, 12f)).transform.SetParent(floor.transform, true);
+
+            if (hasBeam)
+            {
+                CreateBox(new(0f, 2.15f, 0.093f), new(6f, 0.5f, 0.03f)).transform.SetParent(floor.transform, true);
+            }
+
+            CreateBox(new(0f, 1.5f, -0.964f), new(4f, 3f, 1f));
+            Physics.SyncTransforms();
+            Vector3 start = Vector3.up * (Height * 0.5f + KinematicMotor.Skin);
+            MovementSimulation rider = new(new KinematicMotor(PhysicsScene, 0.4f, Height, start), Vector3.down * 20f);
+            Assert.AreSame(floor, rider.Simulate(deltaTime).Support, "setup");
+
+            floor.transform.position += carry;
+            Physics.SyncTransforms();
+            VelocityPhase dash = TestPhase.Endless(Vector3.forward, walk.z / deltaTime, GravityMode.Ignore, true);
+            Vector3 across = Vector3.right * (walk.x / deltaTime);
+            rider.BeginPhase(dash);
+            rider.AddImpulse(across);
+            MovementResult approach = rider.Simulate(deltaTime, carryDisplacements: new[] { carry });
+
+            Assert.IsFalse(approach.IntentBlocked, "passes below before it rises to the end height");
+            Assert.AreEqual(walk.z + carry.z, rider.Position.z, 0.002f);
+            Assert.AreEqual(walk.x, rider.Position.x, 0.002f);
+        }
+
+        /// <summary>
+        /// A long beam that the head passes below at first, but gets into further up the climb. The climb stops there, though the
+        /// head would be past the beam again at the end of the tick.
+        /// </summary>
+        [Test]
+        public void MountedStep_BelowALongBeam_ClimbsOnlyAsFarAsItFits()
+        {
+            const float deltaTime = 1f / 30f;
+            const float edge = 0.351f;
+            const float tread = 0.18f;
+            const float under = 1.85f;
+            const float reach = 0.4f + KinematicMotor.Skin;
+            Vector3 carry = Vector3.back * 0.06f;
+            Vector3 walk = new(0.105f, 0f, 1.5f);
+            BoxCollider floor = CreateBox(new(0f, -0.5f, 0f), new(12f, 1f, 12f));
+            floor.gameObject.AddComponent<Rigidbody>().isKinematic = true;
+            CreateBox(new(edge + 2f, 0.5f * tread, 0f), new(4f, tread, 12f)).transform.SetParent(floor.transform, true);
+            CreateBox(new(0f, under + 0.25f, 0.625f), new(6f, 0.5f, 0.65f)).transform.SetParent(floor.transform, true);
+            CreateBox(new(0f, 1.5f, -0.964f), new(4f, 3f, 1f));
+            Physics.SyncTransforms();
+            MovementSimulation rider = new(new KinematicMotor(PhysicsScene, 0.4f, Height, Vector3.up * Foot), Vector3.down * 20f);
+            Assert.AreSame(floor, rider.Simulate(deltaTime).Support, "setup");
+
+            floor.transform.position += carry;
+            Physics.SyncTransforms();
+            rider.BeginPhase(TestPhase.Endless(Vector3.forward, walk.z / deltaTime, GravityMode.Ignore, true));
+            rider.AddImpulse(Vector3.right * (walk.x / deltaTime));
+            rider.Simulate(deltaTime, carryDisplacements: new[] { carry });
+            Vector3 end = rider.Position - carry;
+
+            // It went up the edge as far as it got sideways, and below the beam all the way.
+            float apart = edge - end.x;
+            float center = apart > reach ? reach : Mathf.Max(reach, tread + Mathf.Sqrt(reach * reach - apart * apart));
+            TestContext.WriteLine($"at {end:F4}");
+            Assert.LessOrEqual(center + Height - 0.4f, under + 5e-4f, "head below the beam");
+            Assert.AreEqual(walk.z, end.z, 0.01f, "on along the beam");
+        }
+
+        /// <summary>
+        /// The same for beams at many heights and places, and three walks. Where the head passes below the beam on its real way up the
+        /// edge by more than the skin, nothing stops it; where it would go more than half a millimetre into the beam, it is stopped
+        /// before, or slides along below it without the climb.
+        /// </summary>
+        [Test]
+        public void MountedStep_BelowBeams_IsStoppedOnlyByThoseInItsWay()
+        {
+            const float deltaTime = 1f / 30f;
+            const float radius = 0.4f;
+            const float edge = 0.351f;
+            const float tread = 0.18f;
+            const float thickness = 0.03f;
+            const float reach = radius + KinematicMotor.Skin;
+            Vector3 carry = Vector3.back * 0.06f;
+            BoxCollider floor = CreateBox(new(0f, -0.5f, 0f), new(12f, 1f, 12f));
+            floor.gameObject.AddComponent<Rigidbody>().isKinematic = true;
+            CreateBox(new(edge + 2f, 0.5f * tread, 0f), new(4f, tread, 12f)).transform.SetParent(floor.transform, true);
+            Transform beam = CreateBox(Vector3.zero, new(6f, 0.5f, thickness)).transform;
+            beam.SetParent(floor.transform, true);
+            CreateBox(new(0f, 1.5f, -0.964f), new(4f, 3f, 1f));
+            List<string> wrong = new();
+            int passed = 0, stopped = 0, rows = 0;
+
+            foreach (Vector3 walk in new[] { new Vector3(0.105f, 0f, 0.208f), new Vector3(0.06f, 0f, 0.14f), new Vector3(0.14f, 0f, 0.14f) })
+            {
+                for (int k = 0; k < 40; k++)
+                {
+                    float under = 1.86f + 0.002f * k;
+
+                    for (int j = 0; j < 30; j++)
+                    {
+                        float front = 0.02f * j;
+                        rows++;
+                        floor.transform.position = Vector3.down * 0.5f;
+                        beam.localPosition = new(0f, under + 0.25f + 0.5f, front + 0.5f * thickness);
+                        Physics.SyncTransforms();
+                        MovementSimulation rider = new(new KinematicMotor(PhysicsScene, radius, Height, Vector3.up * Foot), Vector3.down * 20f);
+                        rider.Simulate(deltaTime);
+                        floor.transform.position += carry;
+                        Physics.SyncTransforms();
+                        rider.BeginPhase(TestPhase.Endless(Vector3.forward, walk.z / deltaTime, GravityMode.Ignore, true));
+                        rider.AddImpulse(Vector3.right * (walk.x / deltaTime));
+                        MovementResult result = rider.Simulate(deltaTime, carryDisplacements: new[] { carry });
+                        Vector3 end = rider.Position - carry;
+
+                        // The head on its way: the round bottom rolls up over the edge from where it first touches.
+                        float least = float.PositiveInfinity;
+
+                        for (int i = 0; i <= 2000; i++)
+                        {
+                            Vector3 at = walk * (i / 2000f);
+                            least = Mathf.Min(least, GetGap(at.x, GetCenter(at.x), at.z));
+                        }
+
+                        float endGap = GetGap(end.x, end.y - 0.5f * Height + radius, end.z);
+                        bool isThrough = Mathf.Abs(end.x - walk.x) < 1e-3f && Mathf.Abs(end.z - walk.z) < 1e-3f && !result.IntentBlocked;
+
+                        if (least > KinematicMotor.Skin + 5e-4f)
+                        {
+                            passed++;
+
+                            if (!isThrough)
+                            {
+                                wrong.Add($"walk {walk.x} {walk.z}, beam at {under:F3} from {front:F2}: clear by {least * 1000f:F2} mm but stopped at {end.x:F4} {end.z:F4}");
+                            }
+                        }
+                        else if (least < -5e-4f)
+                        {
+                            stopped++;
+
+                            if (isThrough || endGap < -5e-4f)
+                            {
+                                wrong.Add($"walk {walk.x} {walk.z}, beam at {under:F3} from {front:F2}: {-least * 1000f:F2} mm into it, but at {end.x:F4} {end.z:F4}, gap at the end {endGap * 1000f:F2} mm");
+                            }
+                        }
+
+                        // From the middle of the head to the beam, less the radius.
+                        float GetGap(float x, float bottom, float z)
+                        {
+                            float dz = Mathf.Max(front - z, 0f, z - front - thickness);
+                            float dy = under - (bottom + Height - 2f * radius);
+                            return dy > 0f || dz > 0f ? new Vector2(dz, Mathf.Max(dy, 0f)).magnitude - radius : dy - radius;
+                        }
+                    }
+                }
+            }
+
+            TestContext.WriteLine($"{passed} pass, {stopped} stopped, {rows - passed - stopped} within the skin, {wrong.Count} wrong");
+            Assert.IsEmpty(wrong, string.Join("\n", wrong.Take(30)));
+
+            // The middle of the round bottom: on the floor in its skin, then rolling up over the edge.
+            float GetCenter(float x)
+            {
+                float apart = edge - x;
+                return apart > reach ? reach : Mathf.Max(reach, tread + Mathf.Sqrt(Mathf.Max(0f, reach * reach - apart * apart)));
+            }
         }
     }
 }

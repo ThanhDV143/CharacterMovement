@@ -341,5 +341,54 @@ namespace ThanhDV.CharacterMovement.Tests
             Tick(floor, new(0.04f, -0.1f, 0f), () => motor.Move(new MovementRequest { SelfVelocity = Vector3.up * 0.3f }, 0.02f));
             Assert.AreEqual(0.913f, motor.Position.y, 1e-4f);
         }
+
+        /// <summary>
+        /// Something small rises so fast through the way of a dash in the air that the two are apart at the start and at the end of the
+        /// tick. Between, its top meets the round bottom. One millimetre aside it is missed.
+        /// </summary>
+        [Test]
+        public void Dash_InTheAir_OverSomethingThatRisesThroughIt_IsMet([Values(30, 60)] int rate, [Values] bool isAside)
+        {
+            float deltaTime = 1f / rate;
+            float z = isAside ? 0.5f + 0.4f + 1e-3f : 0f;
+            MovingPlatform post = CreateMoving(new(0f, -1.2f, z), new(0.1f, 0.2f, 1f));
+            KinematicMotor motor = new(PhysicsScene, 0.4f, Height, new(-0.5f, 0f, 0f));
+            MovementResult result = default;
+            Tick(post, new(0f, -0.4f, z), () => result = motor.Move(new MovementRequest { SelfVelocity = Vector3.right / deltaTime }, deltaTime));
+            Vector3 spine = Vector3.up * (0.5f * Height - 0.4f);
+            bool isIn = PhysicsScene.OverlapCapsule(motor.Position - spine, motor.Position + spine, 0.4f - 1e-4f, new Collider[1]) > 0;
+            TestContext.WriteLine($"at {motor.Position:F4}, crushed {result.Crushed}");
+            Assert.IsFalse(isIn, "inside it at the end");
+            Assert.IsFalse(result.Crushed);
+
+            if (isAside)
+            {
+                TestAssert.AreEqual(new(0.5f, 0f, 0f), motor.Position, "missed", 1e-5f);
+            }
+            else
+            {
+                Assert.Greater(motor.Position.y, 0.01f, "lifted");
+            }
+        }
+
+        /// <summary>
+        /// The same while the character rises, but a ceiling has taken that from it before: as seen from the lift, it falls then.
+        /// </summary>
+        [Test]
+        public void Dash_InTheAir_UpBelowACeiling_OverSomethingThatRisesThroughIt_IsMet([Values(30, 60)] int rate)
+        {
+            float deltaTime = 1f / rate;
+            CreateBox(new(-1.25f, 1.45f, 0f), new(2f, 1f, 4f));
+            MovingPlatform lift = CreateMoving(new(0.2f, -1.09f, 0f), new(0.3f, 0.2f, 2f));
+            KinematicMotor motor = new(PhysicsScene, 0.4f, Height, new(-0.5f, 0f, 0f));
+            MovementResult result = default;
+            Tick(lift, new(0.2f, -0.89f, 0f), () => result = motor.Move(new MovementRequest { SelfVelocity = new Vector3(1f, 0.4f, 0f) / deltaTime }, deltaTime));
+            Vector3 spine = Vector3.up * (0.5f * Height - 0.4f);
+            bool isIn = PhysicsScene.OverlapCapsule(motor.Position - spine, motor.Position + spine, 0.4f - 1e-4f, new Collider[1]) > 0;
+            TestContext.WriteLine($"at {motor.Position:F4}, crushed {result.Crushed}");
+            Assert.IsFalse(isIn, "inside it at the end");
+            Assert.IsFalse(result.Crushed);
+            Assert.Greater(motor.Position.y, 0.06f, "lifted");
+        }
     }
 }
