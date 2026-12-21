@@ -11,6 +11,9 @@ namespace ThanhDV.CharacterMovement
         // For durations that are whole ticks but for rounding.
         private const float PhaseTimeTolerance = 1e-5f;
 
+        /// <summary>Cosine. Found again, the same ground may tell it a little differently.</summary>
+        private const float SameNormal = 0.9999f;
+
         private readonly KinematicMotor motor;
         private readonly LocomotionSettings locomotion;
         private Vector3 gravity;
@@ -92,8 +95,13 @@ namespace ThanhDV.CharacterMovement
             set => gravity = float.IsNaN(value.sqrMagnitude) || float.IsInfinity(value.sqrMagnitude) ? gravity : value;
         }
 
-        /// <summary>What it stood on at the end of the last tick, or null.</summary>
-        internal Collider Support { get; private set; }
+        /// <summary>
+        /// What it stood on at the end of the last tick, or null. Not part of a <see cref="SimulationState"/>: keep it, or what your
+        /// game knows it by, beside that.
+        /// </summary>
+        public Collider Support { get; private set; }
+
+        internal Vector3 SupportNormal => supportNormal;
 
         /// <summary>Supported at the end of the last tick and not moving up. Still true when that ground has been destroyed since.</summary>
         public bool IsGrounded => Support is not null && !IsRising;
@@ -346,6 +354,112 @@ namespace ThanhDV.CharacterMovement
             return motor.TrySetHeight(height);
         }
 
+        /// <summary>All that the next tick depends on, besides the world around and its input. Between two ticks.</summary>
+        public SimulationState CaptureState()
+        {
+            return new SimulationState
+            {
+                Motor = motor.CaptureState(),
+                Phase = ActivePhaseId == 0 ? default : new PhaseState
+                {
+                    Id = ActivePhaseId,
+                    Direction = activePhase.Direction,
+                    Speed = activePhase.Speed,
+                    Duration = activePhase.Duration,
+                    ExitSpeed = activePhase.ExitSpeed,
+                    GravityMode = activePhase.GravityMode,
+                    EntryVelocity = activePhase.EntryVelocity,
+                    EndOnContact = activePhase.EndOnContact,
+                    CanceledBy = activePhase.CanceledBy,
+                    TurnsWithUp = activePhase.TurnsWithUp,
+                    KeepsGround = activePhase.KeepsGround,
+                    GoesByDisplacement = activePhase.GoesByDisplacement,
+                    TimeLeft = phaseTimeLeft,
+                    IsDriving = isPhaseDriving,
+                    SideVelocity = isPhaseDriving ? sideVelocity : Vector3.zero,
+                    FullVelocity = isPhaseDriving ? fullVelocity : Vector3.zero,
+                    IsThrownBack = isPhaseDriving && isThrownBack,
+                    PendingDisplacement = pendingDisplacement,
+                },
+                Velocity = SelfVelocity,
+                Gravity = gravity,
+                HasSupport = Support is not null,
+                SupportNormal = supportNormal,
+                LastGroundNormal = lastGroundNormal,
+                JumpedOffNormal = jumpedOffNormal,
+                HasLastGroundSpeed = lastGroundSpeed.HasValue,
+                LastGroundSpeed = lastGroundSpeed.GetValueOrDefault(),
+                PendingAcceleration = pendingAcceleration,
+                PendingImpulse = pendingImpulse,
+                LastPhaseId = lastPhaseId,
+                EndedPhaseId = LastPhaseEnd.Id,
+                PhaseEndReason = LastPhaseEnd.Reason,
+                HasTurned = hasTurned,
+                StoodBeforeTurn = hasTurned && stoodBeforeTurn,
+                VelocityBeforeTurn = hasTurned ? velocityBeforeTurn : Vector3.zero,
+            };
+        }
+
+        /// <summary>
+        /// Goes on from there as if nothing had happened since: the same ticks in the same world then lead to the same places. Between
+        /// two ticks, and after the world around is back as it was. There are no <see cref="Contacts"/> then, see
+        /// <see cref="RestoreContacts"/>. Ids of phases that began since are given again.
+        /// </summary>
+        /// <param name="support">
+        /// What it stood on, in the same physics scene. When it stood on something and this is null, that is looked for again. Where
+        /// two platforms meet, that may find the other one.
+        /// </param>
+        /// <exception cref="ArgumentException">A value is not possible. Nothing has changed.</exception>
+        public void RestoreState(in SimulationState state, Collider support = null)
+        {
+            MovementRunner.ThrowIfBusy();
+            state.Check(motor.Radius);
+            motor.RestoreState(state.Motor);
+            PhaseState phase = state.Phase.Id == 0 ? default : state.Phase;
+            ActivePhaseId = phase.Id;
+            activePhase = phase.Id == 0 ? default : new VelocityPhase(phase);
+            phaseTimeLeft = phase.TimeLeft;
+            isPhaseDriving = phase.IsDriving;
+            sideVelocity = phase.SideVelocity;
+            fullVelocity = phase.FullVelocity;
+            isThrownBack = phase.IsThrownBack;
+            pendingDisplacement = phase.PendingDisplacement;
+            displacementIntent = Vector3.zero;
+            leavingPhase = default;
+            IsInTickOfPhase = false;
+            lastPhaseId = state.LastPhaseId;
+            LastPhaseEnd = new PhaseEnd(state.EndedPhaseId, state.PhaseEndReason);
+
+            SelfVelocity = state.Velocity;
+            gravity = state.Gravity;
+            supportNormal = state.SupportNormal;
+            lastGroundNormal = state.LastGroundNormal;
+            jumpedOffNormal = state.JumpedOffNormal;
+            lastGroundSpeed = state.HasLastGroundSpeed ? state.LastGroundSpeed : null;
+            pendingAcceleration = state.PendingAcceleration;
+            pendingImpulse = state.PendingImpulse;
+            hasTurned = state.HasTurned;
+            stoodBeforeTurn = state.StoodBeforeTurn;
+            velocityBeforeTurn = state.VelocityBeforeTurn;
+
+            // Also what has been destroyed counts as handed in: until the next tick it still stands on that.
+            Support = state.HasSupport ? support : null;
+
+            if (state.HasSupport && support is null)
+            {
+                Support = motor.FindSupportHere(out Vector3 normal);
+                supportNormal = Vector3.Dot(normal, supportNormal) > SameNormal ? supportNormal : normal;
+            }
+        }
+
+        /// <summary>For who looks at <see cref="Contacts"/> before the next tick. That does not depend on them.</summary>
+        /// <param name="contacts">As they were, no more than eight.</param>
+        public void RestoreContacts(ReadOnlySpan<MovementContact> contacts)
+        {
+            MovementRunner.ThrowIfBusy();
+            motor.RestoreContacts(contacts);
+        }
+
         private void TurnPhase(Quaternion turn)
         {
             activePhase = activePhase.With(turn * activePhase.Direction, activePhase.Speed);
@@ -463,7 +577,7 @@ namespace ThanhDV.CharacterMovement
                 CarryDisplacements = carryDisplacements,
 
                 // Otherwise what it stood on is like any other platform.
-                Carrier = KeepsGround ? Support : null,
+                Carrier = carryDisplacements is { Length: > 0 } ? Support : null,
                 CarrierTurn = carrierTurn,
                 SideVelocity = hasPhase ? Vector3.ProjectOnPlane(velocity - led, activePhase.Direction) : Vector3.zero,
                 FullVelocity = slowdown == Vector3.zero ? Vector3.zero : velocity + slowdown,

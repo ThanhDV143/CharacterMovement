@@ -152,6 +152,22 @@ namespace ThanhDV.CharacterMovement
             return new VelocityPhase(duration, gravityMode, entryVelocity, endOnContact, canceledBy, keepsGround);
         }
 
+        /// <summary>As it was, bit for bit.</summary>
+        internal VelocityPhase(in PhaseState state)
+        {
+            Direction = state.GoesByDisplacement ? Vector3.zero : StateValue.GetDirection(state.Direction, nameof(state.Direction));
+            Speed = state.Speed;
+            Duration = state.Duration;
+            ExitSpeed = state.ExitSpeed;
+            GravityMode = state.GravityMode;
+            EntryVelocity = state.EntryVelocity;
+            EndOnContact = state.EndOnContact;
+            CanceledBy = state.CanceledBy;
+            TurnsWithUp = state.TurnsWithUp;
+            KeepsGround = state.KeepsGround;
+            GoesByDisplacement = state.GoesByDisplacement;
+        }
+
         internal VelocityPhase With(Vector3 direction, float speed)
         {
             return new VelocityPhase(direction, speed, Duration, ExitSpeed, GravityMode, EntryVelocity, EndOnContact, CanceledBy, TurnsWithUp, KeepsGround);

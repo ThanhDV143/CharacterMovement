@@ -28,6 +28,13 @@ namespace ThanhDV.CharacterMovement
 
         private Rigidbody body;
         private CapsuleCollider capsule;
+
+        // The capsule as it was created. Where its center is after a change of height depends on nothing but that height.
+        private float firstHeight;
+        private Vector3 firstCenter;
+        private Vector3 firstCenterInBody;
+        private Vector3 spineInBody;
+        private float scaleAlong;
         private Vector3 centerInBody;
         private Vector3 centerOffset;
         private Quaternion rotation;
@@ -43,6 +50,7 @@ namespace ThanhDV.CharacterMovement
         private Vector3 lastStep;
         private Vector3 progress;
         private Vector3 inputOfLastStep;
+        private static int count;
 
         /// <summary>World-space move direction. Kept until changed.</summary>
         public Vector3 MoveInput { get; set; }
@@ -107,6 +115,15 @@ namespace ThanhDV.CharacterMovement
         public Vector3 Velocity => simulation.SelfVelocity;
         public bool IsGrounded => simulation.IsGrounded;
 
+        /// <summary>Where the object's pivot is at the end of the last tick. It is drawn a little behind that.</summary>
+        public Vector3 Position => simulation.Position - centerOffset;
+
+        /// <summary>The same for how the object is turned. It only follows <see cref="Up"/>.</summary>
+        public Quaternion Rotation => rotation;
+
+        /// <inheritdoc cref="MovementSimulation.Support"/>
+        public Collider Support => simulation.Support;
+
         /// <inheritdoc cref="MovementSimulation.ActivePhaseId"/>
         public int ActivePhaseId => simulation.ActivePhaseId;
 
@@ -148,6 +165,9 @@ namespace ThanhDV.CharacterMovement
         internal KinematicMotor Motor => motor;
         internal CharacterContacts.Body Contact { get; } = new();
 
+        /// <summary>In the order in which they were created.</summary>
+        internal int Number { get; private set; }
+
         private void Awake()
         {
             body = GetComponent<Rigidbody>();
@@ -164,7 +184,12 @@ namespace ThanhDV.CharacterMovement
             Vector3 scale = transform.lossyScale;
             float radius = capsule.radius * Mathf.Max(Mathf.Abs(scale.x), Mathf.Abs(scale.z));
             float height = Mathf.Max(capsule.height * Mathf.Abs(scale.y), 2f * radius);
-            centerInBody = GetCenterInBody();
+            Number = count++;
+            scaleAlong = scale.y;
+            firstHeight = height;
+            firstCenter = capsule.center;
+            firstCenterInBody = centerInBody = Quaternion.Inverse(transform.rotation) * transform.TransformVector(capsule.center);
+            spineInBody = Quaternion.Inverse(transform.rotation) * transform.TransformVector(Vector3.up);
 
             motor = new KinematicMotor(gameObject.scene.GetPhysicsScene(), radius, height, transform.position, motorSettings)
             {
@@ -175,21 +200,26 @@ namespace ThanhDV.CharacterMovement
             DesiredUp = motor.Up;
         }
 
-        private Vector3 GetCenterInBody()
+        /// <summary>Makes the collider as high as the motor is.</summary>
+        private void FollowHeight()
         {
-            return Quaternion.Inverse(transform.rotation) * transform.TransformVector(capsule.center);
+            float raise = 0.5f * (motor.Height - firstHeight) / scaleAlong;
+            capsule.height = motor.Height / Mathf.Abs(scaleAlong);
+            capsule.center = firstCenter + Vector3.up * raise;
+            centerInBody = firstCenterInBody + spineInBody * raise;
+            centerOffset = rotation * centerInBody;
         }
 
         /// <summary>While disabled, the object may have been moved and pushes keep arriving. Start clean.</summary>
         private void OnEnable()
         {
             Teleport(transform.position);
-            MoverRunner.Add(this);
+            MovementRunner.Add(this);
         }
 
         private void OnDisable()
         {
-            MoverRunner.Remove(this);
+            MovementRunner.Remove(this);
             Contact.IsGone = true;
             simulation.Stop(PhaseEndReason.Disabled);
         }
@@ -227,9 +257,9 @@ namespace ThanhDV.CharacterMovement
         }
 
         /// <summary>Moves as if there were no other characters.</summary>
-        internal void Tick()
+        internal void Tick(float deltaTime)
         {
-            airTime = simulation.IsGrounded ? 0f : airTime + Time.fixedDeltaTime;
+            airTime = simulation.IsGrounded ? 0f : airTime + deltaTime;
             MovementInput input = new()
             {
                 Move = MoveInput,
@@ -249,14 +279,14 @@ namespace ThanhDV.CharacterMovement
                 carry = platform.GetCarry(motor.LowerCenter, out carried, out turn);
             }
 
-            PlatformVelocity = carried / Time.fixedDeltaTime;
-            PlatformTurnSpeed = carry == null ? 0f : platform.GetTurnAround(motor.Up) / Time.fixedDeltaTime;
+            PlatformVelocity = carried / deltaTime;
+            PlatformTurnSpeed = carry == null ? 0f : platform.GetTurnAround(motor.Up) / deltaTime;
             Vector3 start = simulation.Position;
-            MovementResult result = simulation.Simulate(Time.fixedDeltaTime, input, carry, turn);
+            MovementResult result = simulation.Simulate(deltaTime, input, carry, turn);
             LastResult = result;
-            jumpTimeLeft = result.Jumped ? 0f : jumpTimeLeft - Time.fixedDeltaTime;
+            jumpTimeLeft = result.Jumped ? 0f : jumpTimeLeft - deltaTime;
             airTime = result.Jumped ? float.PositiveInfinity : airTime;
-            Contact.Begin(start, simulation.Position, simulation.SelfVelocity * Time.fixedDeltaTime, motor.Up, carry == null && !motor.HasLostPlace);
+            Contact.Begin(start, simulation.Position, simulation.SelfVelocity * deltaTime, motor.Up, carry == null && !motor.HasLostPlace);
 
             // Who is held back by something does not go along with the others on it.
             bool isHeldBack = Vector3.ProjectOnPlane(motor.WayOfCarry - carried, motor.Up).magnitude > MaxMissedCarry;
@@ -265,7 +295,7 @@ namespace ThanhDV.CharacterMovement
 
             if (simulation.IsPhaseDriving)
             {
-                Contact.BeginPhase(simulation.SideVelocity * Time.fixedDeltaTime, simulation.FullVelocity * Time.fixedDeltaTime, simulation.PhaseIntent, IsOnGround);
+                Contact.BeginPhase(simulation.SideVelocity * deltaTime, simulation.FullVelocity * deltaTime, simulation.PhaseIntent, IsOnGround);
             }
 
             contactSupport = result.Support;
@@ -434,15 +464,43 @@ namespace ThanhDV.CharacterMovement
             LastResult = result;
         }
 
-        internal void CommitPose()
+        /// <param name="isGivenToPhysics">The physics step moves it there, so that it is drawn sliding from the start of the tick.</param>
+        internal void CommitPose(bool isLast, bool isGivenToPhysics)
         {
-            body.MovePosition(simulation.Position - centerOffset);
-
-            if (hasTurned)
+            if (isGivenToPhysics)
             {
-                body.MoveRotation(rotation);
-                hasTurned = false;
+                body.MovePosition(Position);
+
+                if (hasTurned)
+                {
+                    body.MoveRotation(rotation);
+                }
             }
+            else if (isLast)
+            {
+                Place(Position);
+            }
+            else
+            {
+                body.position = Position;
+
+                if (hasTurned)
+                {
+                    body.rotation = rotation;
+                }
+            }
+
+            hasTurned = false;
+        }
+
+        /// <summary>Otherwise the body is still drawn sliding over from the old place until the next tick.</summary>
+        private void Place(Vector3 position)
+        {
+            body.interpolation = RigidbodyInterpolation.None;
+            transform.SetPositionAndRotation(position, rotation);
+            body.position = position;
+            body.rotation = rotation;
+            body.interpolation = RigidbodyInterpolation.Interpolate;
         }
 
         /// <summary>Jumps in the next tick if grounded then. See <see cref="JumpTolerance"/>.</summary>
@@ -506,9 +564,7 @@ namespace ThanhDV.CharacterMovement
         /// </remarks>
         public bool TrySetHeight(float height)
         {
-            float before = motor.Height;
-
-            if (height > before && !float.IsInfinity(height))
+            if (height > motor.Height && !float.IsInfinity(height))
             {
                 CharacterTurns.FindInTheWay(this, height);
             }
@@ -518,11 +574,7 @@ namespace ThanhDV.CharacterMovement
 
             if (isSet)
             {
-                float scale = transform.lossyScale.y;
-                capsule.height = height / Mathf.Abs(scale);
-                capsule.center += Vector3.up * (0.5f * (height - before) / scale);
-                centerInBody = GetCenterInBody();
-                centerOffset = rotation * centerInBody;
+                FollowHeight();
             }
 
             return isSet;
@@ -544,13 +596,90 @@ namespace ThanhDV.CharacterMovement
             LastResult = default;
             PlatformVelocity = Vector3.zero;
             PlatformTurnSpeed = 0f;
+            Place(position);
+        }
 
-            // Otherwise the body is still drawn sliding over from the old place until the next tick.
-            body.interpolation = RigidbodyInterpolation.None;
-            transform.SetPositionAndRotation(position, rotation);
-            body.position = position;
+        /// <inheritdoc cref="MovementSimulation.CaptureState"/>
+        public CharacterState CaptureState()
+        {
+            MovementRunner.ThrowIfBusy();
+            return new CharacterState
+            {
+                Simulation = simulation.CaptureState(),
+                Rotation = rotation,
+                MoveInput = MoveInput,
+                MoveSpeed = MoveSpeed,
+                CanJump = canJump,
+                Frozen = isFrozen,
+                DesiredUp = DesiredUp,
+                JumpTimeLeft = jumpTimeLeft,
+                AirTime = airTime,
+                LastStep = lastStep,
+                Progress = progress,
+                InputOfLastStep = inputOfLastStep,
+                ActualDisplacement = LastResult.ActualDisplacement,
+                ResolvedVelocity = LastResult.ResolvedVelocity,
+                SupportNormal = LastResult.SupportNormal,
+                IntentBlocked = LastResult.IntentBlocked,
+                Jumped = LastResult.Jumped,
+                Wedged = LastResult.Wedged,
+                Crushed = LastResult.Crushed,
+                LastTurn = LastTurn,
+                PlatformVelocity = PlatformVelocity,
+                PlatformTurnSpeed = PlatformTurnSpeed,
+            };
+        }
+
+        /// <inheritdoc cref="MovementSimulation.RestoreState"/>
+        /// <remarks>
+        /// The collider is there at once. It is drawn there after the next tick: see <see cref="MovementRunner"/> for how to play
+        /// several. Not while disabled: enabling it drops all motion.
+        /// </remarks>
+        public void RestoreState(in CharacterState state, Collider support = null)
+        {
+            MovementRunner.ThrowIfBusy();
+            state.Check(motor.Radius);
+
+            // What has been written to a transform before that would go over the body later.
+            Physics.SyncTransforms();
+            MovementRunner.FindAllBodies();
+            simulation.RestoreState(state.Simulation, support);
+            rotation = StateValue.GetRotation(state.Rotation, nameof(state.Rotation));
+            hasTurned = false;
+            FollowHeight();
+            MoveInput = state.MoveInput;
+            MoveSpeed = state.MoveSpeed;
+            canJump = state.CanJump;
+            isFrozen = state.Frozen;
+            DesiredUp = state.DesiredUp;
+            jumpTimeLeft = state.JumpTimeLeft;
+            airTime = state.AirTime;
+            lastStep = state.LastStep;
+            progress = state.Progress;
+            inputOfLastStep = state.InputOfLastStep;
+            LastResult = new MovementResult
+            {
+                ActualDisplacement = state.ActualDisplacement,
+                ResolvedVelocity = state.ResolvedVelocity,
+                IntentBlocked = state.IntentBlocked,
+                Support = simulation.Support,
+                SupportNormal = simulation.Support is null ? state.SupportNormal : simulation.SupportNormal,
+                Jumped = state.Jumped,
+                Wedged = state.Wedged,
+                Crushed = state.Crushed,
+            };
+            LastTurn = state.LastTurn;
+            PlatformVelocity = state.PlatformVelocity;
+            PlatformTurnSpeed = state.PlatformTurnSpeed;
+            body.position = Position;
             body.rotation = rotation;
-            body.interpolation = RigidbodyInterpolation.Interpolate;
+        }
+
+        /// <inheritdoc cref="MovementSimulation.RestoreContacts"/>
+        public void RestoreContacts(ReadOnlySpan<MovementContact> contacts)
+        {
+            MovementRunner.ThrowIfBusy();
+            simulation.RestoreContacts(contacts);
         }
     }
 }

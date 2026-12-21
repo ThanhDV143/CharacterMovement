@@ -10,7 +10,7 @@ namespace ThanhDV.CharacterMovement
         private static readonly List<CharacterMover> Others = new();
 
         // Who turns first does not depend on who was created first.
-        private static readonly Comparison<CharacterMover> ByPlace = (a, b) => CharacterContacts.ComparePlaces(a.Motor.Position, b.Motor.Position);
+        private static readonly Comparison<CharacterMover> ByPlace = (a, b) => CharacterContacts.ComparePlaces(a, a.Motor.Position, b, b.Motor.Position);
 
         public static void Solve(List<CharacterMover> movers)
         {
@@ -70,23 +70,32 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Tells the motor whom this one must not grow into.</summary>
         public static void FindInTheWay(CharacterMover mover, float height)
         {
-            MoverRunner.GetMovers(Others);
+            MovementRunner.GetMovers(Others);
+            bool wasBusy = MovementRunner.IsBusy;
+            MovementRunner.IsBusy = true;
 
-            foreach (CharacterMover other in Others)
+            try
             {
-                float reach = height + other.Motor.Height;
-
-                if (mover != other && (mover.Motor.Position - other.Motor.Position).sqrMagnitude < reach * reach && CanMeet(mover, other)
-                    && mover.AskRule(other) != CharacterContact.Pass && CanMeet(mover, other)
-                    && other.AskRule(mover) != CharacterContact.Pass && CanMeet(mover, other))
+                foreach (CharacterMover other in Others)
                 {
-                    mover.Motor.InTheWayOfTurns.Add(other.Motor);
+                    float reach = height + other.Motor.Height;
+
+                    if (mover != other && (mover.Motor.Position - other.Motor.Position).sqrMagnitude < reach * reach && CanMeet(mover, other)
+                        && mover.AskRule(other) != CharacterContact.Pass && CanMeet(mover, other)
+                        && other.AskRule(mover) != CharacterContact.Pass && CanMeet(mover, other))
+                    {
+                        mover.Motor.InTheWayOfTurns.Add(other.Motor);
+                    }
                 }
+            }
+            finally
+            {
+                MovementRunner.IsBusy = wasBusy;
             }
 
             // Only who has been asked. Whom a rule has disabled or enabled just now is an obstacle like any other.
             Others.RemoveAll(other => !other.IsThere);
-            MoverRunner.FindBodies(Others);
+            MovementRunner.FindBodies(Others);
             Others.Clear();
         }
 

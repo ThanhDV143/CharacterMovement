@@ -48,7 +48,7 @@ namespace ThanhDV.CharacterMovement
         private const float TouchStep = 0.1f;
 
         private static readonly List<Pair> Pairs = new();
-        private static readonly Comparison<CharacterMover> ByPlace = (a, b) => ComparePlaces(a.Contact.Start, b.Contact.Start);
+        private static readonly Comparison<CharacterMover> ByPlace = (a, b) => ComparePlaces(a, a.Contact.Start, b, b.Contact.Start);
         private static readonly Comparison<Pair> ByTouch = CompareTouches;
 
         /// <summary>For each two characters whether they have met.</summary>
@@ -550,7 +550,7 @@ namespace ThanhDV.CharacterMovement
             return false;
         }
 
-        /// <summary>By their places, so that it does not matter who was created first.</summary>
+        /// <summary>By their places, so that it does not matter who was created first. That counts only at exactly the same place.</summary>
         private static void SetOrder(List<CharacterMover> movers)
         {
             movers.Sort(ByPlace);
@@ -566,11 +566,12 @@ namespace ThanhDV.CharacterMovement
             }
         }
 
-        internal static int ComparePlaces(Vector3 a, Vector3 b)
+        internal static int ComparePlaces(CharacterMover a, Vector3 placeOfA, CharacterMover b, Vector3 placeOfB)
         {
-            int order = GetPlace(a).CompareTo(GetPlace(b));
-            order = order == 0 ? a.x.CompareTo(b.x) : order;
-            return order == 0 ? a.y.CompareTo(b.y) : order;
+            int order = GetPlace(placeOfA).CompareTo(GetPlace(placeOfB));
+            order = order == 0 ? placeOfA.x.CompareTo(placeOfB.x) : order;
+            order = order == 0 ? placeOfA.y.CompareTo(placeOfB.y) : order;
+            return order == 0 ? a.Number.CompareTo(b.Number) : order;
         }
 
         /// <summary>Along a direction in which those in a row or in a grid have different places.</summary>

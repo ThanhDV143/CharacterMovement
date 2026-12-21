@@ -1082,7 +1082,8 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>
         /// Walkable ground under the place the carry alone leads to, or null. A platform is already at its end pose, so it
-        /// may be gone from here, and something may stop the carry on the way.
+        /// may be gone from here, and something may stop the carry on the way. On a platform that does not carry, what counts
+        /// is whether it stood there before that moved.
         /// </summary>
         internal Collider FindSupportAfterCarry(Vector3[] carry, float deltaTime, out Vector3 normal, Collider carriedBy = null, Vector3 turn = default)
         {
@@ -1101,10 +1102,26 @@ namespace ThanhDV.CharacterMovement
             }
 
             WayOfCarry = Position - start;
+
+            if (carry is not { Length: > 0 } && MovingPlatform.Find(carriedBy) is { Moves: true, CarriesRiders: false } platform)
+            {
+                // Anything else there is far from where the character is.
+                SetFrameFilter(FrameFilter.AllButOne, platform.Frame);
+                bool isFound = FindGroundAtEnd(start + platform.ToEnd(LowerCenter) - LowerCenter, platform.Turn, out Contact ground, out normal);
+                SetFrameFilter(FrameFilter.None);
+
+                if (isFound)
+                {
+                    return ground.Collider;
+                }
+            }
+
             Collider support = FindSupport(out normal);
             Position = start;
             return support;
         }
+
+        internal PhysicsScene World => physicsScene;
 
         internal bool IsInSameWorld(KinematicMotor other)
         {
@@ -3574,7 +3591,7 @@ namespace ThanhDV.CharacterMovement
             Rigidbody body = other.attachedRigidbody;
 
             if (other == OwnCollider
-                || (body != null && (body == OwnCollider.attachedRigidbody || (LeavesMoversAside && MoverRunner.IsMover(body))))
+                || (body != null && (body == OwnCollider.attachedRigidbody || (LeavesMoversAside && MovementRunner.IsMover(body))))
                 || Physics.GetIgnoreCollision(OwnCollider, other))
             {
                 return true;
