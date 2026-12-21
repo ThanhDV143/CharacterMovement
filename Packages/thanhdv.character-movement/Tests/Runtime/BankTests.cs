@@ -225,7 +225,8 @@ namespace ThanhDV.CharacterMovement.Tests
         /// <summary>On steep stairs a wide capsule rests on an edge several treads above the one below its middle.</summary>
         [Test]
         public void SteepStairs_AreDescended_WithoutAPush(
-            [Values("0.2 0.222 0.4 0.3 30", "0.2 0.222 0.4 0.3 50", "0.2 0.222 0.4 0.3 120", "0.22 0.245 0.4 0.3 30", "0.18 0.2 0.4 0.3 60", "0.25 0.245 0.5 0.35 50", "0.31 0.245 0.3 0.3 30", "0.17 0.2 0.3 0.3 50", "0.19 0.175 0.43 0.4 103")] string stairs,
+            [Values("0.2 0.222 0.4 0.3 30", "0.2 0.222 0.4 0.3 50", "0.2 0.222 0.4 0.3 120", "0.22 0.245 0.4 0.3 30", "0.18 0.2 0.4 0.3 60", "0.25 0.245 0.5 0.35 50", "0.31 0.245 0.3 0.3 30", "0.17 0.2 0.3 0.3 50", "0.19 0.175 0.43 0.4 103",
+                "0.2 0.23 0.4 0.3 50", "0.2 0.247 0.4 0.3 50", "0.2 0.286 0.4 0.3 50", "0.2 0.286 0.5 0.3 50")] string stairs,
             [Values(52f, 60f, 75f)] float angle,
             [Values(0f, 25f, 45f)] float heading,
             [Values] bool sprint)
@@ -363,19 +364,22 @@ namespace ThanhDV.CharacterMovement.Tests
 
         /// <summary>The bank goes on, the stairs do not: past their last edge there is nothing to keep to.</summary>
         [Test]
-        public void SteepStairs_ThatEnd_AreLeft([Values(1, 2, 3, 5, 8)] int count, [Values(30f, 60f)] float rate, [Values(0f, 25f)] float heading, [Values] bool withBank)
+        public void SteepStairs_ThatEnd_AreLeft([Values(1, 2, 3, 5, 8)] int count, [Values(30f, 60f)] float rate, [Values(0f, 25f)] float heading, [Values] bool withBank,
+            [Values] bool isWide)
         {
-            const float SteepTread = 0.17f;
-            const float SteepRise = 0.2f;
-            CreateStairs(SteepRise, SteepTread, count);
+            // Wide on stairs of 55 degrees, it rests on edges several treads above the one below its middle.
+            float steepTread = isWide ? 0.2f : 0.17f;
+            float steepRise = isWide ? 0.286f : 0.2f;
+            float radius = isWide ? 0.5f : Radius;
+            CreateStairs(steepRise, steepTread, count);
 
             if (withBank)
             {
-                CreateBank(60f, -SteepRise / SteepTread);
+                CreateBank(60f, -steepRise / steepTread);
             }
 
-            MovementSimulation simulation = new(new(PhysicsScene, Radius, Height, new(-1.2f, Height * 0.5f + KinematicMotor.Skin, -0.4f)), Gravity);
-            float end = count * SteepTread + Radius + KinematicMotor.Skin;
+            MovementSimulation simulation = new(new(PhysicsScene, radius, Height, new(-1.2f, Height * 0.5f + KinematicMotor.Skin, -0.4f)), Gravity);
+            float end = count * steepTread + radius + KinematicMotor.Skin;
 
             for (int tick = 0; tick < rate; tick++)
             {
@@ -395,6 +399,54 @@ namespace ThanhDV.CharacterMovement.Tests
             CreateBank(angle, StairGrade);
 
             AssertFollowsGround(heading, sprint);
+        }
+
+        /// <summary>A ramp as steep as stairs of 55 degrees, but without any treads, holds no wide capsule past its brow.</summary>
+        [Test]
+        public void SteepRamp_AsSteepAsStairs_IsNoGround([Values(0.4f, 0.5f)] float radius, [Values(30f, 60f)] float rate, [Values] bool sprint)
+        {
+            CreateBox(new(-10f, -2f, 0f), new(20f, 4f, 10f));
+            Quaternion rotation = Quaternion.FromToRotation(Vector3.right, new(1f, -0.286f / 0.2f, 0f));
+            CreateBox(rotation * new Vector3(10f, -0.5f, 0f), new(20f, 1f, 10f), rotation);
+            MovementSimulation simulation = new(new(PhysicsScene, radius, Height, new(-1.2f, Height * 0.5f + KinematicMotor.Skin, -0.4f)), Gravity);
+            float brow = radius + KinematicMotor.Skin;
+
+            for (int tick = 0; tick < rate; tick++)
+            {
+                simulation.Simulate(1f / rate, new() { Move = Vector3.right, Speed = sprint ? 7f : 4f });
+                Assert.IsFalse(simulation.IsGrounded && simulation.Position.x > brow, $"tick {tick}, at {simulation.Position:F3}");
+            }
+
+            Assert.Greater(simulation.Position.x, brow, "setup: passes the brow");
+        }
+
+        /// <summary>On stairs of 55 degrees one riser is higher than a step. The wide capsule that has kept to the treads up to there leaves the ground at it.</summary>
+        [Test]
+        public void SteepStairs_WithARiserTooHigh_AreLeftThere([Values(0.05f, 0.1f)] float more)
+        {
+            const float Tread = 0.2f;
+            const float Rise = 0.286f;
+            const int High = 6;
+            CreateBox(new(-10f, -2f, 0f), new(20f, 4f, 10f));
+
+            for (int i = 0; i < 30; i++)
+            {
+                CreateBox(new((i + 0.5f) * Tread, -Rise * (i + 1) - (i >= High ? more : 0f) - 2f, 0f), new(Tread, 4f, 10f));
+            }
+
+            MovementSimulation simulation = new(new(PhysicsScene, 0.5f, Height, new(-1.2f, Height * 0.5f + KinematicMotor.Skin, -0.4f)), Gravity);
+            float riser = High * Tread;
+            bool hasLeft = false;
+
+            for (int tick = 0; tick < 60; tick++)
+            {
+                simulation.Simulate(DeltaTime, new() { Move = Vector3.right, Speed = 4f });
+                float x = simulation.Position.x;
+                Assert.IsTrue(simulation.IsGrounded || x > riser - 0.5f, $"setup: keeps to the treads, tick {tick}, at {simulation.Position:F3}");
+                hasLeft |= !simulation.IsGrounded && x > riser - 0.5f && x < riser + 0.5f;
+            }
+
+            Assert.IsTrue(hasLeft);
         }
 
         [Test]

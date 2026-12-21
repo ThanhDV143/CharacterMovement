@@ -121,6 +121,9 @@ namespace ThanhDV.CharacterMovement
         /// <summary>The same for how the object is turned. It only follows <see cref="Up"/>.</summary>
         public Quaternion Rotation => rotation;
 
+        /// <summary>The layers it collides with: what a game's own look around should take for solid too.</summary>
+        public LayerMask CollisionMask => motorSettings.CollisionMask;
+
         /// <inheritdoc cref="MovementSimulation.Support"/>
         public Collider Support => simulation.Support;
 

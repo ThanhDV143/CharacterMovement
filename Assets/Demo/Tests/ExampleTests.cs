@@ -224,18 +224,28 @@ public class ExampleTests : GameTestBase
                 }
 
                 return place => 5f - Radius - new Vector2(place.x, place.z - first + 5f).magnitude;
+            case "bent":
+                // Upright, then from x = 2 leaning as the next one: the gap stays, the middle has to go farther away.
+                CreateBox(new(-18f, 10f, first + 0.5f), new(40f, 20f, 1f));
+                Func<Vector3, float> getLeaningGap = CreateLeaningWall(first, 22f);
+                return place => place.x < 2f ? first - Radius - place.z : getLeaningGap(place);
             default:
-                Quaternion lean = Quaternion.Euler(-10f, 0f, 0f);
-                Vector3 back = lean * Vector3.forward;
-                Vector3 middle = new(0f, 5f + 0.5f * Height, 0f);
-                float spine = (0.5f * Height - Radius) * Mathf.Abs(back.y);
-                CreateBox(middle + back * (first + spine + 0.5f), new(40f, 40f, 1f), lean);
-                return place => first - Radius - Vector3.Dot(place + Vector3.up * (0.5f * Height) - middle, back);
+                return CreateLeaningWall(first, 0f);
         }
     }
 
+    private Func<Vector3, float> CreateLeaningWall(float first, float x)
+    {
+        Quaternion lean = Quaternion.Euler(-10f, 0f, 0f);
+        Vector3 back = lean * Vector3.forward;
+        Vector3 middle = new(0f, 5f + 0.5f * Height, 0f);
+        float spine = (0.5f * Height - Radius) * Mathf.Abs(back.y);
+        CreateBox(middle + back * (first + spine + 0.5f) + Vector3.right * x, new(40f, 40f, 1f), lean);
+        return place => first - Radius - Vector3.Dot(place + Vector3.up * (0.5f * Height) - middle, back);
+    }
+
     [UnityTest]
-    public IEnumerator WallRun_FollowsTheWall([Values("flat", "bulging", "hollow", "leaning")] string wall, [Values(50, 100)] int rate)
+    public IEnumerator WallRun_FollowsTheWall([Values("flat", "bulging", "hollow", "leaning", "bent")] string wall, [Values(50, 100)] int rate)
     {
         Time.fixedDeltaTime = 1f / rate;
         Func<Vector3, float> getGap = CreateWall(wall);
@@ -245,6 +255,8 @@ public class ExampleTests : GameTestBase
         float gap = 0f;
         float nearest = float.PositiveInfinity;
         float height = 0f;
+        float inward = float.NegativeInfinity;
+        int touched = 0;
         Vector3 last = default;
         int ticks = 0;
         yield return Run(rate + 20, tick =>
@@ -267,20 +279,60 @@ public class ExampleTests : GameTestBase
             }
 
             ticks++;
-            way += (GetPlace(mover) - last).magnitude;
+            Vector3 step = GetPlace(mover) - last;
+            inward = Mathf.Max(inward, -Vector3.Dot(step, GetAway(getGap, last)) / step.magnitude);
+            way += step.magnitude;
+            touched += mover.Contacts.ToArray().Length > 0 ? 1 : 0;
+            Assert.IsFalse(IsInWall(mover), $"tick {tick}");
             last = GetPlace(mover);
             gap = Mathf.Max(gap, getGap(last));
             nearest = Mathf.Min(nearest, getGap(last));
             Assert.AreEqual(height, last.y, 2e-3f, $"tick {tick}");
         });
-        TestContext.WriteLine($"way {way:F3} m in {ticks} ticks, gap {gap * 1000f:F1} mm, height {(last.y - height) * 1000f:F1} mm");
+        TestContext.WriteLine($"way {way:F3} m in {ticks} ticks, gap {gap * 1000f:F1} mm, height {(last.y - height) * 1000f:F1} mm, inward {Mathf.Asin(inward) * Mathf.Rad2Deg:F3} deg, touched {touched} ticks");
         Assert.AreEqual(PhaseEndReason.Elapsed, mover.LastPhaseEnd.Reason);
         Assert.AreEqual(rate, ticks);
         Assert.GreaterOrEqual(way, 7.9f);
         Assert.LessOrEqual(gap, 0.015f);
 
-        // The hollow one is made of boxes, with corners up to 5 mm farther out.
+        // Never into a flat wall, not even where it stops it. Round one, no more than the wall turns in a tick: going straight in a tick, it must turn half that much to keep away.
+        if (wall != "hollow")
+        {
+            // At the bend the faces meet where the gap is zero: 5 mm away, the leaning one is a tenth of a millimetre farther.
+            if (wall != "bent")
+            {
+                Assert.LessOrEqual(inward, wall == "bulging" ? 8f / rate / (5f + Radius) : 1e-5f);
+            }
+
+            Assert.AreEqual(0, touched);
+        }
+
+        // The hollow one is made of boxes, with corners up to 5 mm farther out. Into them it is not, see above.
         Assert.Greater(nearest, wall == "hollow" ? -7e-3f : -2e-3f);
+    }
+
+    /// <summary>More than half a millimetre into anything but itself.</summary>
+    private static bool IsInWall(CharacterMover mover)
+    {
+        Vector3 feet = mover.GetComponent<Rigidbody>().position;
+        return Physics.OverlapCapsule(feet + Vector3.up * Radius, feet + Vector3.up * (Height - Radius), Radius - 5e-4f)
+            .Any(c => c.gameObject != mover.gameObject);
+    }
+
+    /// <summary>Straight away from the wall.</summary>
+    private static Vector3 GetAway(Func<Vector3, float> getGap, Vector3 place)
+    {
+        const float delta = 1e-3f;
+        Vector3 away = default;
+
+        for (int i = 0; i < 3; i++)
+        {
+            Vector3 aside = default;
+            aside[i] = delta;
+            away[i] = getGap(place + aside) - getGap(place - aside);
+        }
+
+        return away.normalized;
     }
 
     /// <summary>Where the wall ends, and where another one stands across.</summary>
@@ -317,7 +369,7 @@ public class ExampleTests : GameTestBase
         TestContext.WriteLine($"reached in tick {reached}, ended before tick {ended}");
         Assert.Greater(reached, 0);
         Assert.AreEqual(PhaseEndReason.Canceled, mover.LastPhaseEnd.Reason);
-        Assert.That(ended - 1, Is.InRange(reached, reached + 2));
+        Assert.That(ended - 1, Is.InRange(reached, reached + 1));
     }
 
     [UnityTest]

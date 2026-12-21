@@ -3451,10 +3451,11 @@ namespace ThanhDV.CharacterMovement
             }
 
             // On steep stairs a wide capsule rests on an edge two steps up, which may be higher above the foot than one step. It is
-            // stairs when the next tread lies a step below that edge, and the one after it a step below the foot.
+            // stairs when the next tread lies a step below that edge, and the one after it a step below the foot. The wider the capsule
+            // and the steeper the stairs, the more treads lie between: then each lies a step below the one before.
             Vector3 beforeEdge = contact.Point + Vector3.ProjectOnPlane(contact.Normal, Up).normalized * MinTreadDepth;
-            return IsWalkableLedge(contact, contact.Point, out normal) && HasGroundAStepBelow(beforeEdge, contact.Point) && HasGroundAStepBelow(foot, contact.Point)
-                && IsExposed(foot + Up * Radius, contact);
+            return IsWalkableLedge(contact, contact.Point, out normal) && HasGroundAStepBelow(beforeEdge, contact.Point)
+                && (HasGroundAStepBelow(foot, contact.Point) || HasTreadsDownTo(contact.Point, foot)) && IsExposed(foot + Up * Radius, contact);
         }
 
         /// <summary>
@@ -3511,12 +3512,38 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Where the ground there leads up to the edge, it counts from as high up as it gets.</summary>
         private bool HasGroundAStepBelow(Vector3 point, Vector3 edge)
         {
+            return HasGroundAStepBelow(point, edge, out _);
+        }
+
+        private bool HasGroundAStepBelow(Vector3 point, Vector3 edge, out Vector3 ground)
+        {
             Vector3 way = Vector3.ProjectOnPlane(edge - point, Up);
             float steepest = Mathf.Sqrt(1f - minWalkableDot * minWalkableDot) / minWalkableDot;
             float reach = LedgeProbe + stepHeight + Skin;
-
-            return TryFindNearestRay(point + Up * LedgeProbe, -Up, reach + way.magnitude * steepest, out RaycastHit hit) && IsWalkable(hit.normal)
+            bool isFound = TryFindNearestRay(point + Up * LedgeProbe, -Up, reach + way.magnitude * steepest, out RaycastHit hit) && IsWalkable(hit.normal)
                 && hit.distance <= reach + Mathf.Max(0f, -Vector3.Dot(way, hit.normal) / Vector3.Dot(Up, hit.normal));
+            ground = hit.point;
+            return isFound;
+        }
+
+        /// <summary>From the edge to below the foot each tread lies a step below the one before. Looked at no farther apart than the shallowest tread.</summary>
+        private bool HasTreadsDownTo(Vector3 edge, Vector3 foot)
+        {
+            Vector3 way = Vector3.ProjectOnPlane(foot - edge, Up);
+            int count = Mathf.CeilToInt(way.magnitude / FloorStride);
+            Vector3 last = edge;
+
+            for (int i = 1; i <= count; i++)
+            {
+                Vector3 point = edge + way * ((float)i / count);
+
+                if (!HasGroundAStepBelow(point + Up * Vector3.Dot(last - point, Up), last, out last))
+                {
+                    return false;
+                }
+            }
+
+            return count > 0;
         }
 
         /// <summary>
