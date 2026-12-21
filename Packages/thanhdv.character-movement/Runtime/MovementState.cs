@@ -162,6 +162,13 @@ namespace ThanhDV.CharacterMovement
         public bool Frozen;
         public Vector3 DesiredUp;
 
+        /// <inheritdoc cref="CharacterMover.IsDriven"/>
+        public bool Driven;
+
+        /// <summary>Where <see cref="CharacterMover.MoveTo"/> has put it last, and its velocity in the last tick while driven.</summary>
+        public Vector3 DrivenPosition;
+        public Vector3 DrivenVelocity;
+
         /// <summary>For how long a call of <see cref="CharacterMover.Jump"/> still counts.</summary>
         public float JumpTimeLeft;
 
@@ -193,6 +200,8 @@ namespace ThanhDV.CharacterMovement
             StateValue.CheckFinite(MoveInput, nameof(MoveInput));
             StateValue.CheckFinite(MoveSpeed, nameof(MoveSpeed));
             StateValue.CheckFinite(DesiredUp, nameof(DesiredUp));
+            StateValue.CheckFinite(DrivenPosition, nameof(DrivenPosition));
+            StateValue.CheckFinite(DrivenVelocity, nameof(DrivenVelocity));
             StateValue.CheckFinite(JumpTimeLeft, nameof(JumpTimeLeft));
             StateValue.Check(AirTime >= 0f, nameof(AirTime));
             StateValue.CheckFinite(LastStep, nameof(LastStep));

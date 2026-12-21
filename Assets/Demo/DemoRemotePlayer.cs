@@ -5,9 +5,9 @@ using UnityEngine;
 /// <summary>
 /// The player of another computer, where that one decides where it is. Here it does what another character of this scene does, as
 /// late as over a network, and some messages get lost. The game chooses what it is for others: solid, then it is in their way and
-/// pushes them, with or without taking along who stands on it, or only to be seen, then they go through it.
+/// pushes them like any character that is driven, or only to be seen, then they go through it.
 /// </summary>
-[RequireComponent(typeof(MovingPlatform))]
+[RequireComponent(typeof(CharacterMover))]
 public sealed class DemoRemotePlayer : MonoBehaviour
 {
     private const int TicksPerMessage = 3;
@@ -16,7 +16,6 @@ public sealed class DemoRemotePlayer : MonoBehaviour
     [field: SerializeField] public CharacterMover Source { get; set; }
     [field: SerializeField] public Vector3 Offset { get; set; }
     [field: SerializeField] public bool IsSolid { get; set; } = true;
-    [field: SerializeField] public bool CarriesRiders { get; set; }
 
     [Tooltip("In seconds. Long enough that a lost message is not missed.")]
     [SerializeField] private float delay = 0.2f;
@@ -25,13 +24,13 @@ public sealed class DemoRemotePlayer : MonoBehaviour
     [SerializeField] private float maxStep = 2f;
 
     private readonly List<(int tick, Vector3 position, Quaternion rotation)> messages = new();
-    private MovingPlatform platform;
+    private CharacterMover mover;
     private int tick;
 
-    private void Start()
+    private void Awake()
     {
-        platform = GetComponent<MovingPlatform>();
-        platform.CarriesRiders = CarriesRiders;
+        mover = GetComponent<CharacterMover>();
+        mover.IsDriven = true;
 
         foreach (Collider solid in GetComponentsInChildren<Collider>())
         {
@@ -67,7 +66,7 @@ public sealed class DemoRemotePlayer : MonoBehaviour
 
         if (isFirst)
         {
-            platform.Teleport(position, rotation);
+            mover.Teleport(position, rotation * Vector3.up);
         }
 
         if (messages.Count > 1 && (messages[1].position - position).magnitude <= maxStep)
@@ -77,6 +76,6 @@ public sealed class DemoRemotePlayer : MonoBehaviour
             rotation = Quaternion.Slerp(rotation, messages[1].rotation, share);
         }
 
-        platform.MoveTo(position, rotation);
+        mover.MoveTo(position, rotation * Vector3.up);
     }
 }

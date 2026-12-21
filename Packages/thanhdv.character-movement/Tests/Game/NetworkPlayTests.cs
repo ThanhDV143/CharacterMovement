@@ -341,6 +341,7 @@ namespace ThanhDV.CharacterMovement.Tests.Game
         private sealed class Outcome
         {
             public CharacterMover Local;
+            public CharacterMover Other;
             public Vector3 Way;
             public int Crushed;
             public int OnIt;
@@ -354,30 +355,39 @@ namespace ThanhDV.CharacterMovement.Tests.Game
             public float LargestStep;
             public Vector3 PlatformVelocity;
             public float Highest;
+
+            /// <summary>The fastest any platform has carried it.</summary>
+            public float Carried;
+            public int Jumps;
         }
 
         public enum Remote
         {
-            Carries,
             Solid,
             OnlySeen,
+
+            /// <summary>Solid, but <see cref="Physics.IgnoreCollision(Collider, Collider)"/> is set for the two.</summary>
+            Ignored,
         }
 
         /// <param name="way">Where the other player is after so many ticks.</param>
-        private Outcome Play(Remote remote, Vector3 local, Func<int, Vector3> way, int ticks, Action<CharacterMover, int> command = null, Action<Scene> build = null, int teleportedAt = -1)
+        private Outcome Play(Remote remote, Vector3 local, Func<int, Vector3> way, int ticks, Action<CharacterMover, int> command = null, Action<Scene> build = null, int teleportedAt = -1,
+            Action<CharacterMover, CharacterMover> setUp = null)
         {
             Scene scene = CreateScene();
             List<Collider> level = new() { CreateBox(scene, new(0f, -0.5f, 0f), new(100f, 1f, 100f)) };
             build?.Invoke(scene);
             level.AddRange(scene.GetRootGameObjects().Select(go => go.GetComponent<Collider>()).Except(level).ToList());
-            MovingPlatform other = CreateCharacter<MovingPlatform>(scene, way(0));
-            other.CarriesRiders = remote == Remote.Carries;
+            CharacterMover other = CreateCharacter<CharacterMover>(scene, way(0));
+            other.IsDriven = true;
             Collider solid = other.GetComponent<Collider>();
             solid.enabled = remote != Remote.OnlySeen;
             CharacterMover mover = CreateCharacter<CharacterMover>(scene, local);
             Collider own = mover.GetComponent<Collider>();
+            Physics.IgnoreCollision(own, solid, remote == Remote.Ignored);
+            setUp?.Invoke(mover, other);
             Physics.SyncTransforms();
-            Outcome outcome = new() { Local = mover };
+            Outcome outcome = new() { Local = mover, Other = other };
 
             for (int tick = -5; tick <= ticks; tick++)
             {
@@ -385,11 +395,11 @@ namespace ThanhDV.CharacterMovement.Tests.Game
 
                 if (tick == teleportedAt)
                 {
-                    other.Teleport(at, Quaternion.identity);
+                    other.Teleport(at);
                 }
                 else
                 {
-                    other.MoveTo(at, Quaternion.identity);
+                    other.MoveTo(at);
                 }
 
                 command?.Invoke(mover, tick);
@@ -410,8 +420,10 @@ namespace ThanhDV.CharacterMovement.Tests.Game
                 outcome.LargestStep = Mathf.Max(outcome.LargestStep, (mover.Position - before).magnitude);
                 outcome.Highest = Mathf.Max(outcome.Highest, mover.Position.y);
                 outcome.PlatformVelocity = mover.PlatformVelocity;
+                outcome.Carried = Mathf.Max(outcome.Carried, mover.PlatformVelocity.magnitude);
+                outcome.Jumps += mover.LastResult.Jumped ? 1 : 0;
 
-                if (!isCrushed && remote != Remote.OnlySeen && Physics.ComputePenetration(own, mover.Position, mover.Rotation, solid, at, Quaternion.identity, out _, out float depth))
+                if (!isCrushed && remote == Remote.Solid && Physics.ComputePenetration(own, mover.Position, mover.Rotation, solid, at, Quaternion.identity, out _, out float depth))
                 {
                     outcome.Overlap = Mathf.Max(outcome.Overlap, depth);
                 }
@@ -456,7 +468,7 @@ namespace ThanhDV.CharacterMovement.Tests.Game
             AssertIsClear(outcome);
             Assert.Zero(outcome.Crushed);
 
-            if (remote == Remote.OnlySeen)
+            if (remote != Remote.Solid)
             {
                 Assert.AreEqual(Vector3.zero, outcome.Way);
             }
@@ -471,152 +483,136 @@ namespace ThanhDV.CharacterMovement.Tests.Game
         {
             Outcome outcome = Play(remote, new(-2f, 0.002f, 0f), _ => Vector3.zero, 50, (mover, tick) => mover.MoveInput = tick > 0 ? Vector3.right : Vector3.zero);
             AssertIsClear(outcome);
-            Assert.AreEqual(remote == Remote.OnlySeen ? 3.9f : 2f - 2f * Radius, outcome.Way.x, 0.1f);
+            Assert.AreEqual(remote == Remote.Solid ? 2f - 2f * Radius : 3.9f, outcome.Way.x, 0.1f);
+        }
+
+        /// <summary>The two pass each other as soon as one of them says so. Otherwise the remote one is not pushed, and both are told.</summary>
+        [Test]
+        public void ARemotePlayer_FollowsTheRulesOfBoth([Values] CharacterContact ofLocal, [Values] CharacterContact ofRemote)
+        {
+            Outcome outcome = Play(Remote.Solid, new(-2f, 0.002f, 0f), _ => Vector3.zero, 50, (mover, tick) => mover.MoveInput = tick > 0 ? Vector3.right : Vector3.zero, null, -1,
+                (mover, other) =>
+                {
+                    mover.ContactRule = _ => ofLocal;
+                    other.ContactRule = _ => ofRemote;
+                });
+            bool isPassed = ofLocal == CharacterContact.Pass || ofRemote == CharacterContact.Pass;
+            Assert.AreEqual(isPassed ? 3.9f : 2f - 2f * Radius, outcome.Way.x, 0.1f);
+            Assert.AreEqual(Vector3.zero, outcome.Other.Position);
+            Collider own = outcome.Local.GetComponent<Collider>();
+            Collider solid = outcome.Other.GetComponent<Collider>();
+            Assert.AreEqual(!isPassed, outcome.Local.Contacts.ToArray().Any(c => c.Collider == solid), "told the local one");
+            Assert.AreEqual(!isPassed, outcome.Other.Contacts.ToArray().Any(c => c.Collider == own), "told the remote one");
         }
 
         [Test]
-        public void BetweenARemotePlayerAndAWall_ItTellsThatItIsCrushed([Values(Remote.Carries, Remote.Solid)] Remote remote)
+        public void BetweenARemotePlayerAndAWall_ItTellsThatItIsCrushed()
         {
-            Outcome outcome = Play(remote, new(0f, 0.002f, 0f), Along(Vector3.right * 4f, Vector3.left * 2f), 22, null, scene => CreateBox(scene, new(1f, 2f, 0f), new(1f, 4f, 20f)));
+            Outcome outcome = Play(Remote.Solid, new(0f, 0.002f, 0f), Along(Vector3.right * 4f, Vector3.left * 2f), 22, null, scene => CreateBox(scene, new(1f, 2f, 0f), new(1f, 4f, 20f)));
             AssertIsClear(outcome);
             Assert.Greater(outcome.Crushed, 0);
         }
 
+        /// <summary>As off any other character's head, onto the ground beside it. Nobody stands on it, nor goes along, nor jumps off it.</summary>
         [Test]
-        public void OnTheHeadOfARemotePlayer_ItStands([Values(Remote.Carries, Remote.Solid)] Remote remote, [Values(0f, 0.05f, 0.1f, 0.2f)] float beside)
+        public void OnTheHeadOfARemotePlayer_ItSlipsOff([Values(0f, 0.05f, 0.1f, 0.2f)] float beside)
         {
-            Outcome outcome = Play(remote, OnHead(beside), _ => Vector3.zero, 100);
-            AssertIsClear(outcome);
-            Assert.AreEqual(100, outcome.OnIt);
-            Assert.Less(outcome.Way.magnitude, 1e-4f);
-        }
-
-        [Test]
-        public void OnTheHeadOfARemotePlayer_WhoWalks_ItGoesAlongWhenCarried([Values(Remote.Carries, Remote.Solid)] Remote remote, [Values(0f, 0.05f, 0.1f)] float beside, [Values(1f, 4f, 8f)] float speed)
-        {
-            Outcome outcome = Play(remote, OnHead(beside), Along(Vector3.right * speed), 100);
-            AssertIsClear(outcome);
-            Assert.Zero(outcome.Crushed);
-            Assert.AreEqual(remote == Remote.Carries ? speed * 2f : 0f, outcome.Way.x, 0.05f);
-            Assert.AreEqual(0f, outcome.Way.z, 0.01f, "to the side");
-
-            if (remote == Remote.Carries)
-            {
-                Assert.AreEqual(100, outcome.OnIt);
-                Assert.AreEqual(speed, outcome.PlatformVelocity.x, 0.01f);
-            }
-            else
-            {
-                Assert.AreEqual(-Height, outcome.Way.y, 0.01f, "comes down where it stood");
-                Assert.AreEqual(Vector3.zero, outcome.PlatformVelocity);
-            }
-        }
-
-        [Test]
-        public void OnTheHeadOfARemotePlayer_WhoRises_ItIsLifted([Values(Remote.Carries, Remote.Solid)] Remote remote, [Values(0f, 0.05f, 0.1f, 0.2f)] float beside)
-        {
-            Outcome outcome = Play(remote, OnHead(beside), Along(Vector3.up * 2f), 50);
-            AssertIsClear(outcome);
-            Assert.AreEqual(0f, Vector3.Distance(Vector3.up * 2f, outcome.Way), 5e-3f);
-            Assert.AreEqual(50, outcome.OnIt);
-            Assert.AreEqual(Vector3.zero, outcome.Local.Velocity);
-        }
-
-        [Test]
-        public void ARemotePlayer_WhoRisesBelowIt_LiftsIt([Values(Remote.Carries, Remote.Solid)] Remote remote)
-        {
-            Outcome outcome = Play(remote, OnHead() + Vector3.up * 0.5f, tick => new(0f, Mathf.Min(0.04f * tick, 1f), 0f), 60);
-            AssertIsClear(outcome);
-            Assert.AreEqual(Height + 1f, outcome.Local.Position.y, 5e-3f);
-            Assert.AreEqual(0f, Vector3.ProjectOnPlane(outcome.Way, Vector3.up).magnitude, 1e-3f);
-        }
-
-        /// <summary>Slower than it would fall, and faster.</summary>
-        [Test]
-        public void OnTheHeadOfARemotePlayer_WhoSinks_ItComesDown([Values(Remote.Carries, Remote.Solid)] Remote remote, [Values(2f, 12f)] float speed)
-        {
-            Outcome outcome = Play(remote, OnHead(), tick => Vector3.down * Mathf.Min(speed * tick * DeltaTime, Height), 60);
-            AssertIsClear(outcome);
-            Assert.AreEqual(-Height, outcome.Way.y, 5e-3f);
-            Assert.AreEqual(0f, Vector3.ProjectOnPlane(outcome.Way, Vector3.up).magnitude, 1e-3f);
-            Assert.AreEqual(Vector3.zero, outcome.Local.Velocity);
-        }
-
-        /// <summary>It may be pressed out to the side then, but never through the ceiling or the floor.</summary>
-        [Test]
-        public void BetweenTheHeadOfARemotePlayerAndACeiling_ItTellsThatItIsCrushed([Values(Remote.Carries, Remote.Solid)] Remote remote, [Values(0f, 0.2f)] float beside)
-        {
-            Outcome outcome = Play(remote, OnHead(beside), Along(Vector3.up * 2f), 50, null, scene => CreateBox(scene, new(0f, 4.5f, 0f), new(5f, 1f, 5f)));
-            AssertIsClear(outcome);
-            Assert.Greater(outcome.Crushed, 0);
-            Assert.Less(outcome.Highest, 4f - Height + 1e-3f, "through the ceiling");
-            Assert.Greater(outcome.Local.Position.y, -1e-3f, "through the floor");
-        }
-
-        [Test]
-        public void OnTheHeadOfARemotePlayer_AWallHoldsItBack([Values(Remote.Carries, Remote.Solid)] Remote remote)
-        {
-            Outcome outcome = Play(remote, OnHead(), Along(Vector3.right * 4f), 100, null, scene => CreateBox(scene, new(2f, 3.5f, 0f), new(1f, 3f, 20f)));
-            AssertIsClear(outcome);
-            Assert.Zero(outcome.Crushed);
-            Assert.AreEqual(remote == Remote.Carries ? 1.5f - Radius : 0f, outcome.Way.x, 0.02f);
-            Assert.AreEqual(-Height, outcome.Way.y, 0.01f);
-        }
-
-        /// <summary>What it gets from that for its jump is what the game adds.</summary>
-        [Test]
-        public void AJumpOffTheHeadOfARemotePlayer([Values(Remote.Carries, Remote.Solid)] Remote remote, [Values] bool isKept)
-        {
-            int jumps = 0;
-            Outcome outcome = Play(remote, OnHead(), Along(Vector3.right), 14, (mover, tick) =>
-            {
-                if (mover.LastResult.Jumped)
-                {
-                    jumps++;
-                    mover.AddImpulse(isKept ? mover.PlatformVelocity : Vector3.zero);
-                }
-
-                if (tick == 3)
-                {
-                    mover.Jump();
-                }
-            });
-            AssertIsClear(outcome);
-            Assert.AreEqual(1, jumps);
-
-            // It rode for three ticks before it jumped. In the air it slows down like after any push.
-            float expected = remote == Remote.Solid ? 0f : isKept ? 0.19f : 0.06f;
-            Assert.AreEqual(expected, outcome.Way.x, 0.03f);
-        }
-
-        /// <summary>Also when it does not go along, and may not jump late.</summary>
-        [Test]
-        public void AJump_FromWhatMoves_Works([Values(Remote.Carries, Remote.Solid)] Remote remote, [Values("up", "down", "aside")] string way, [Values(0f, 0.2f)] float beside)
-        {
-            Vector3 velocity = way == "up" ? Vector3.up * 2f : way == "down" ? Vector3.down * 0.3f : Vector3.right;
-            int jumpedAt = 0;
-            Outcome outcome = Play(remote, OnHead(beside), tick => velocity * (Mathf.Max(0, tick - 4) * DeltaTime), 12, (mover, tick) =>
+            Outcome outcome = Play(Remote.Solid, OnHead(beside), _ => Vector3.zero, 100, (mover, tick) =>
             {
                 mover.JumpTolerance = 0f;
 
-                if (tick == 5)
+                if (tick == 1)
                 {
                     mover.Jump();
                 }
-
-                jumpedAt = mover.LastResult.Jumped ? tick - 1 : jumpedAt;
             });
             AssertIsClear(outcome);
-            Assert.AreEqual(5, jumpedAt);
-            Assert.Greater(outcome.Way.y, 0.3f);
+            Assert.Zero(outcome.OnIt);
+            Assert.Zero(outcome.Carried);
+            Assert.Zero(outcome.Jumps);
+            Assert.IsTrue(outcome.Local.IsGrounded);
+            Assert.AreEqual(0f, outcome.Local.Position.y, 0.01f, "on the ground");
         }
 
+        /// <summary>A jump, not a walk: who stands where it lands later is not pushed by it.</summary>
         [Test]
-        public void ARemotePlayer_WhoIsTeleported_LeavesWhoStandsOnIt([Values(Remote.Carries, Remote.Solid)] Remote remote)
+        public void ARemotePlayer_WhoIsTeleported_PushesNobody()
         {
-            Outcome outcome = Play(remote, OnHead(), tick => tick < 10 ? Vector3.zero : new(8f, 0f, 3f), 60, null, null, 10);
+            Outcome outcome = Play(Remote.Solid, new(0f, 0.002f, 0f), tick => tick < 10 ? Vector3.left * 2f : Vector3.right * 2f, 30, null, null, 10);
             AssertIsClear(outcome);
-            Assert.AreEqual(0f, Vector3.Distance(Vector3.down * Height, outcome.Way), 5e-3f);
+            Assert.Less(outcome.Way.magnitude, 1e-4f);
+        }
+
+        /// <summary>Pressed against a wall by a remote one from nearly straight across, it goes back along the wall no farther than it walked.</summary>
+        [Test]
+        public void AtAWall_WhoIsPressedThereByARemotePlayer_IsNotShotAlongIt()
+        {
+            CharacterMover local = null;
+            float x = 0.5f - Radius - 0.003f;
+
+            // A little ahead of it, so that it is pressed nearly straight into the wall, and one centimetre into it at most.
+            Outcome outcome = Play(Remote.Solid, new(x, 0.002f, 0f),
+                tick => tick == 0 || local == null ? Vector3.left * 2f : new(Mathf.Min(-2f + 4f * tick * DeltaTime, x - 2f * Radius + 0.01f), 0f, local.Position.z + 0.04f), 40,
+                (mover, tick) => mover.MoveInput = tick > 0 ? Quaternion.Euler(0f, 1.5f, 0f) * Vector3.forward * 0.25f : Vector3.zero, scene => CreateBox(scene, new(1f, 2f, 0f), new(1f, 4f, 20f)), -1,
+                (mover, _) => local = mover);
+            AssertIsClear(outcome);
+            Assert.Less(outcome.LargestStep, 0.05f);
+        }
+
+        /// <summary>A phase that ends where it meets a remote one that comes towards it: no speed towards that one, and none from its push.</summary>
+        [Test]
+        public void APhase_ThatMeetsARemotePlayer_WhoComes_EndsWithoutItsSpeed([Values(0f, 20f)] float slope, [Values] bool keepsGround)
+        {
+            float rise = Mathf.Tan(slope * Mathf.Deg2Rad);
+            float lift = Radius / Mathf.Cos(slope * Mathf.Deg2Rad) - Radius + 0.002f;
+            Vector3? atEnd = null;
+            PhaseEndReason reason = PhaseEndReason.None;
+            Outcome outcome = Play(Remote.Solid, new(1f, rise + lift, 0f), tick =>
+                {
+                    float at = 4f - 2f * tick * DeltaTime;
+                    return new(at, at * rise + lift, 0f);
+                }, 30, (mover, tick) =>
+                {
+                    if (atEnd == null && mover.LastPhaseEnd.Id != 0)
+                    {
+                        atEnd = mover.Velocity;
+                        reason = mover.LastPhaseEnd.Reason;
+                    }
+
+                    if (tick == 1)
+                    {
+                        // Up the slope, otherwise that ends it before.
+                        Vector3 up = Quaternion.Euler(0f, 0f, slope) * Vector3.right;
+                        mover.TryBeginPhase(new VelocityPhase(up, 8f, 0.4f, float.PositiveInfinity, endOnContact: true, keepsGround: keepsGround), 1, out _);
+                    }
+                }, scene => CreateBox(scene, Quaternion.Euler(0f, 0f, slope) * Vector3.down * 0.5f, new(100f, 1f, 100f), Quaternion.Euler(0f, 0f, slope)));
+            AssertIsClear(outcome);
+            Assert.AreEqual(PhaseEndReason.Contact, reason);
+            Assert.IsTrue(atEnd.HasValue, "ended");
+            TestContext.WriteLine($"at the end {atEnd.Value:F4}");
+            Assert.LessOrEqual(atEnd.Value.x, 1e-4f, "towards it");
+            Assert.GreaterOrEqual(atEnd.Value.x, -1e-3f, "from its push");
+        }
+
+        /// <summary>A phase that the remote one stops leaves it no speed towards that one, as at any other character.</summary>
+        [Test]
+        public void APhase_ThatMeetsARemotePlayer_EndsWithNoSpeedTowardsIt([Values] bool keepsGround)
+        {
+            float? atEnd = null;
+            Outcome outcome = Play(Remote.Solid, new(-2f, 0.002f, 0f), _ => Vector3.zero, 40, (mover, tick) =>
+            {
+                atEnd ??= mover.LastPhaseEnd.Id != 0 ? mover.Velocity.x : null;
+
+                if (tick == 1)
+                {
+                    mover.TryBeginPhase(new VelocityPhase(Vector3.right, 8f, 0.4f, float.PositiveInfinity, keepsGround: keepsGround), 1, out _);
+                }
+            });
+            AssertIsClear(outcome);
+            Assert.AreEqual(2f - 2f * Radius, outcome.Way.x, 0.01f);
+            Assert.IsTrue(atEnd.HasValue, "ended");
+            Assert.LessOrEqual(atEnd.Value, 1e-4f);
+            Assert.AreEqual(Vector3.zero, outcome.Other.Position);
         }
 
         /// <summary>On a lift that is put somewhere and goes on in the same tick, nobody goes along. It is in the way then.</summary>
@@ -641,41 +637,6 @@ namespace ThanhDV.CharacterMovement.Tests.Game
             Assert.AreEqual(Vector3.zero, mover.PlatformVelocity);
         }
 
-        /// <summary>It stood on the deck when that began to move, however that leans in the end and whatever is above it there.</summary>
-        [Test]
-        public void AJump_FromADeckThatTurnsOver_Works([Values(0f, 30f, 90f)] float lean, [Values] bool isCovered, [Values(0f, 10f)] float aside)
-        {
-            Scene scene = CreateScene();
-            GameObject go = Create(scene, "Deck", Vector3.zero);
-            go.AddComponent<BoxCollider>().size = new(4f, 1f, 4f);
-            MovingPlatform deck = go.AddComponent<MovingPlatform>();
-            deck.CarriesRiders = false;
-            go.SetActive(true);
-            CharacterMover mover = CreateCharacter<CharacterMover>(scene, Vector3.up * 0.502f);
-            mover.JumpTolerance = 0f;
-
-            if (isCovered)
-            {
-                // Nearer than the deck, where the character would be if it had gone along.
-                aside += 20f;
-                Quaternion turn = Quaternion.Euler(0f, 0f, lean);
-                CreateBox(scene, Vector3.right * aside + turn * new Vector3(0f, 0.503f, 0f), new(4f, 0.001f, 4f), turn);
-            }
-
-            Physics.SyncTransforms();
-
-            for (int i = 0; i < 5; i++)
-            {
-                MovementRunner.Step(scene.GetPhysicsScene(), DeltaTime);
-            }
-
-            Assert.AreSame(go.GetComponent<Collider>(), mover.Support, "setup");
-            deck.MoveTo(Vector3.right * aside, Quaternion.Euler(0f, 0f, lean));
-            mover.Jump();
-            MovementRunner.Step(scene.GetPhysicsScene(), DeltaTime);
-            Assert.IsTrue(mover.LastResult.Jumped);
-        }
-
         public enum Floor
         {
             None,
@@ -688,7 +649,7 @@ namespace ThanhDV.CharacterMovement.Tests.Game
 
         /// <summary>Who is left behind stands on what is below it, and on nothing else.</summary>
         [Test]
-        public void ALift_ThatWasPutElsewhere_AndGoesOnInTheSameTick_IsNoGroundAnyMore([Values] Floor floor, [Values] bool carries)
+        public void ALift_ThatWasPutElsewhere_AndGoesOnInTheSameTick_IsNoGroundAnyMore([Values] Floor floor)
         {
             Scene scene = CreateScene();
             GameObject go = Create(scene, "Lift", Vector3.zero);
@@ -696,7 +657,6 @@ namespace ThanhDV.CharacterMovement.Tests.Game
             box.size = new(2f, 1f, 2f);
             box.center = new(0f, -0.5f, 0f);
             MovingPlatform lift = go.AddComponent<MovingPlatform>();
-            lift.CarriesRiders = carries;
             go.SetActive(true);
             CharacterMover mover = CreateCharacter<CharacterMover>(scene, Vector3.up * 0.002f);
             mover.JumpTolerance = 0f;
@@ -725,7 +685,7 @@ namespace ThanhDV.CharacterMovement.Tests.Game
 
         /// <summary>Who stood on it where it was put may jump, at once, and is not carried. Where it only comes to at the end it is no ground for that.</summary>
         [Test]
-        public void AJump_FromALift_ThatWasPutThere_AndGoesOnInTheSameTick_Works([Values("down", "aside", "turned", "back from afar", "back from afar onto a floor", "overhead")] string way, [Values] bool carries)
+        public void AJump_FromALift_ThatWasPutThere_AndGoesOnInTheSameTick_Works([Values("down", "aside", "turned", "back from afar", "back from afar onto a floor", "overhead")] string way)
         {
             Scene scene = CreateScene();
             GameObject go = Create(scene, "Lift", Vector3.zero);
@@ -733,7 +693,6 @@ namespace ThanhDV.CharacterMovement.Tests.Game
             box.size = new(2f, 1f, 2f);
             box.center = new(0f, -0.5f, 0f);
             MovingPlatform lift = go.AddComponent<MovingPlatform>();
-            lift.CarriesRiders = carries;
             go.SetActive(true);
             CharacterMover mover = CreateCharacter<CharacterMover>(scene, Vector3.up * 0.002f);
             mover.JumpTolerance = 0f;

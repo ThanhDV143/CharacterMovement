@@ -44,6 +44,9 @@ namespace ThanhDV.CharacterMovement
         private float jumpTimeLeft;
         private float airTime;
         private bool isFrozen;
+        private bool isDriven;
+        private Vector3 drivenPosition;
+        private Vector3 drivenVelocity;
         private bool canJump = true;
         private Collider contactSupport;
         private Vector3 contactNormal;
@@ -92,6 +95,34 @@ namespace ThanhDV.CharacterMovement
             }
         }
 
+        /// <summary>
+        /// Kept until changed. While true, its place comes from elsewhere, as from another computer or a replay: it goes where
+        /// <see cref="MoveTo"/> puts it and stays there until the next call. It neither walks nor falls nor jumps, makes no queries,
+        /// and nobody moves it or stands on it. Who it meets gives way to it as to a wall that moves, unless one of the two passes the
+        /// other, see <see cref="ContactRule"/>. Impulses, accelerations, jumps and phases are lost meanwhile. A change drops all
+        /// motion. Set it before the first tick of a character whose place comes from elsewhere.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">Within a tick, see <see cref="MovementRunner"/>.</exception>
+        public bool IsDriven
+        {
+            get => isDriven;
+            set
+            {
+                MovementRunner.ThrowIfBusy();
+
+                if (value != isDriven)
+                {
+                    isDriven = value;
+
+                    // Before Awake there is nothing to drop yet.
+                    if (motor != null)
+                    {
+                        Teleport(Position);
+                    }
+                }
+            }
+        }
+
         /// <inheritdoc cref="MovementSimulation.Gravity"/>
         public Vector3 Gravity
         {
@@ -112,8 +143,8 @@ namespace ThanhDV.CharacterMovement
         /// <summary>What became of <see cref="DesiredUp"/> in the last tick.</summary>
         public TurnResult LastTurn { get; private set; }
 
-        public Vector3 Velocity => simulation.SelfVelocity;
-        public bool IsGrounded => simulation.IsGrounded;
+        public Vector3 Velocity => isDriven ? drivenVelocity : simulation.SelfVelocity;
+        public bool IsGrounded => !isDriven && simulation.IsGrounded;
 
         /// <summary>Where the object's pivot is at the end of the last tick. It is drawn a little behind that.</summary>
         public Vector3 Position => simulation.Position - centerOffset;
@@ -125,7 +156,7 @@ namespace ThanhDV.CharacterMovement
         public LayerMask CollisionMask => motorSettings.CollisionMask;
 
         /// <inheritdoc cref="MovementSimulation.Support"/>
-        public Collider Support => simulation.Support;
+        public Collider Support => isDriven ? null : simulation.Support;
 
         /// <inheritdoc cref="MovementSimulation.ActivePhaseId"/>
         public int ActivePhaseId => simulation.ActivePhaseId;
@@ -243,6 +274,18 @@ namespace ThanhDV.CharacterMovement
 
         internal void Turn()
         {
+            if (isDriven)
+            {
+                // About its pivot, which goes on from there.
+                Vector3 pivot = Position;
+                motor.Teleport(motor.Position, DesiredUp);
+                Align(rotation);
+                motor.Position = pivot + centerOffset;
+                hasTurned = true;
+                LastTurn = TurnResult.Turned;
+                return;
+            }
+
             LastTurn = simulation.Turn(DesiredUp);
 
             if (LastTurn == TurnResult.Turned)
@@ -262,6 +305,12 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Moves as if there were no other characters.</summary>
         internal void Tick(float deltaTime)
         {
+            if (isDriven)
+            {
+                TickDriven(deltaTime);
+                return;
+            }
+
             airTime = simulation.IsGrounded ? 0f : airTime + deltaTime;
             MovementInput input = new()
             {
@@ -315,6 +364,24 @@ namespace ThanhDV.CharacterMovement
 
             contactSupport = result.Support;
             contactNormal = result.SupportNormal;
+        }
+
+        /// <summary>Straight to where it has been put.</summary>
+        private void TickDriven(float deltaTime)
+        {
+            Vector3 start = motor.Position;
+            motor.ForgetContacts();
+            motor.Position = drivenPosition + centerOffset;
+            Vector3 way = motor.Position - start;
+            drivenVelocity = way / deltaTime;
+            PlatformVelocity = Vector3.zero;
+            PlatformTurnSpeed = 0f;
+            LastResult = new MovementResult { ActualDisplacement = way };
+            Contact.Begin(start, motor.Position, way, motor.Up, false, true);
+
+            // Nothing carries it, also where something did before.
+            Contact.Carrier = null;
+            Contact.WayOfCarrier = Contact.TurnOfCarrier = Vector3.zero;
         }
 
         /// <summary>And led by it, after its own move.</summary>
@@ -432,7 +499,11 @@ namespace ThanhDV.CharacterMovement
 
         internal void ForgetContactsOutOfReach()
         {
-            motor.ForgetContactsOutOfReach();
+            // Others are all it meets, and they are told anew.
+            if (!isDriven)
+            {
+                motor.ForgetContactsOutOfReach();
+            }
         }
 
         internal void RememberStep()
@@ -533,13 +604,13 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Jumps in the next tick if grounded then. See <see cref="JumpTolerance"/>.</summary>
         public void Jump()
         {
-            jumpTimeLeft = canJump && !isFrozen ? JumpTolerance + TimeTolerance : 0f;
+            jumpTimeLeft = canJump && !isFrozen && !isDriven ? JumpTolerance + TimeTolerance : 0f;
         }
 
         /// <inheritdoc cref="MovementSimulation.AddAcceleration"/>
         public void AddAcceleration(Vector3 acceleration)
         {
-            if (!isFrozen)
+            if (!isFrozen && !isDriven)
             {
                 simulation.AddAcceleration(acceleration);
             }
@@ -548,15 +619,22 @@ namespace ThanhDV.CharacterMovement
         /// <inheritdoc cref="MovementSimulation.AddImpulse"/>
         public void AddImpulse(Vector3 velocityChange)
         {
-            if (!isFrozen)
+            if (!isFrozen && !isDriven)
             {
                 simulation.AddImpulse(velocityChange);
             }
         }
 
         /// <inheritdoc cref="MovementSimulation.TryBeginPhase"/>
+        /// <remarks>False while it is driven, see <see cref="IsDriven"/>.</remarks>
         public bool TryBeginPhase(in VelocityPhase phase, uint kind, out int id)
         {
+            if (isDriven)
+            {
+                id = 0;
+                return false;
+            }
+
             return simulation.TryBeginPhase(phase, kind, out id);
         }
 
@@ -587,10 +665,18 @@ namespace ThanhDV.CharacterMovement
         /// <inheritdoc cref="MovementSimulation.TrySetHeight"/>
         /// <remarks>
         /// Changes the collider as well. Other characters are in the way unless one of the two passes the other, see
-        /// <see cref="ContactRule"/>. Not for use in such a rule.
+        /// <see cref="ContactRule"/>. Not for use in such a rule. One that is driven grows without looking for room.
         /// </remarks>
         public bool TrySetHeight(float height)
         {
+            if (isDriven)
+            {
+                MovementRunner.ThrowIfBusy();
+                motor.SetHeight(height);
+                FollowHeight();
+                return true;
+            }
+
             if (height > motor.Height && !float.IsInfinity(height))
             {
                 CharacterTurns.FindInTheWay(this, height);
@@ -607,10 +693,36 @@ namespace ThanhDV.CharacterMovement
             return isSet;
         }
 
+        /// <summary>
+        /// Where a driven character's pivot goes in the next tick, and where its head points then, see <see cref="IsDriven"/>. It goes
+        /// straight there and pushes who is in the way. Kept until changed. For a jump that pushes nobody, use <see cref="Teleport"/>.
+        /// </summary>
+        /// <param name="up">It turns there at the start of the tick, without looking for room. None, or one of no length, keeps the old one.</param>
+        /// <exception cref="InvalidOperationException">When it is not driven, or within a tick, see <see cref="MovementRunner"/>.</exception>
+        public void MoveTo(Vector3 position, Vector3 up = default)
+        {
+            MovementRunner.ThrowIfBusy();
+
+            if (!isDriven)
+            {
+                throw new InvalidOperationException("Only a driven character is moved to a place. Set IsDriven first.");
+            }
+
+            if (float.IsNaN(position.sqrMagnitude) || float.IsInfinity(position.sqrMagnitude))
+            {
+                throw new ArgumentException("Position must be finite.", nameof(position));
+            }
+
+            drivenPosition = position;
+            DesiredUp = KinematicMotor.IsDirection(up) ? up : DesiredUp;
+        }
+
         /// <summary>Moves the object's pivot without collision or interpolation and drops all motion.</summary>
         /// <param name="up">Also turns it, without looking for room. None, or one of no length, keeps the old one.</param>
         public void Teleport(Vector3 position, Vector3 up = default)
         {
+            drivenPosition = position;
+            drivenVelocity = Vector3.zero;
             simulation.Teleport(position, up);
             DesiredUp = KinematicMotor.IsDirection(up) ? motor.Up : DesiredUp;
             Align(transform.rotation);
@@ -639,6 +751,9 @@ namespace ThanhDV.CharacterMovement
                 CanJump = canJump,
                 Frozen = isFrozen,
                 DesiredUp = DesiredUp,
+                Driven = isDriven,
+                DrivenPosition = drivenPosition,
+                DrivenVelocity = drivenVelocity,
                 JumpTimeLeft = jumpTimeLeft,
                 AirTime = airTime,
                 LastStep = lastStep,
@@ -679,6 +794,9 @@ namespace ThanhDV.CharacterMovement
             canJump = state.CanJump;
             isFrozen = state.Frozen;
             DesiredUp = state.DesiredUp;
+            isDriven = state.Driven;
+            drivenPosition = state.DrivenPosition;
+            drivenVelocity = state.DrivenVelocity;
             jumpTimeLeft = state.JumpTimeLeft;
             airTime = state.AirTime;
             lastStep = state.LastStep;

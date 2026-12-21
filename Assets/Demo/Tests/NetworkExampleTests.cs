@@ -127,7 +127,7 @@ public class NetworkExampleTests : GameTestBase
         Assert.AreEqual(way == "turn refused" ? TurnResult.Blocked : TurnResult.Unchanged, mover.LastTurn);
     }
 
-    private DemoRemotePlayer CreateRemote(CharacterMover source, Vector3 offset, bool isSolid, bool carries)
+    private DemoRemotePlayer CreateRemote(CharacterMover source, Vector3 offset, bool isSolid)
     {
         GameObject go = Track(new GameObject("Remote"));
         go.SetActive(false);
@@ -140,26 +140,25 @@ public class NetworkExampleTests : GameTestBase
         remote.Source = source;
         remote.Offset = offset;
         remote.IsSolid = isSolid;
-        remote.CarriesRiders = carries;
         go.SetActive(true);
         Physics.SyncTransforms();
         return remote;
     }
 
-    /// <summary>It walks evenly although messages are missing, and is for others what the game has chosen.</summary>
+    /// <summary>It walks evenly although messages are missing, and is for others what the game has chosen. Nobody stands on its head.</summary>
     [UnityTest]
-    public IEnumerator ARemotePlayer_GoesWhereItsSourceWent([Values("solid", "carries", "seen")] string kind)
+    public IEnumerator ARemotePlayer_GoesWhereItsSourceWent([Values("solid", "seen")] string kind)
     {
         CreateFloor();
         CharacterMover source = CreateMover(new(0f, 0f, 20f));
         Vector3 offset = Vector3.back * 20f;
-        DemoRemotePlayer remote = CreateRemote(source, offset, kind != "seen", kind == "carries");
+        DemoRemotePlayer remote = CreateRemote(source, offset, kind != "seen");
         Rigidbody body = remote.GetComponent<Rigidbody>();
         CharacterMover onTheWay = CreateMover(new(3f, 0f, 0.1f));
-        CharacterMover onTop = CreateMover(new(0f, Height + 0.005f, 0f));
+        // It slips off aside, out of the way of the remote one.
+        CharacterMover onTop = CreateMover(new(0f, Height + 0.005f, -0.2f));
         Vector3 last = default;
         float greatest = 0f, least = float.PositiveInfinity;
-        float height = 0f;
         yield return Run(130, tick => source.MoveInput = tick > 20 ? Vector3.right : Vector3.zero, tick =>
         {
             float step = (body.position - last).magnitude;
@@ -170,11 +169,6 @@ public class NetworkExampleTests : GameTestBase
                 least = Mathf.Min(least, step);
             }
 
-            if (tick == 20)
-            {
-                height = GetPlace(onTop).y;
-            }
-
             last = body.position;
         });
         TestContext.WriteLine($"steps {least * 1000f:F2} to {greatest * 1000f:F2} mm, in the way {GetPlace(onTheWay):F2}, on top {GetPlace(onTop):F2}, remote {body.position - Origin:F2}");
@@ -182,9 +176,9 @@ public class NetworkExampleTests : GameTestBase
         Assert.AreEqual(4f * tickLength, greatest, 1e-3f);
         Assert.AreEqual(4f * tickLength, least, 1e-3f);
         Assert.AreEqual((source.Position + offset).x - 0.8f, body.position.x, 4f * tickLength + 0.01f, "as late as it shall be");
-        Assert.AreEqual(kind == "seen" ? 0f : Height, height, 0.02f);
+        Assert.AreEqual(0f, GetPlace(onTop).y, 0.02f, "on the floor");
         Assert.AreEqual(kind == "seen", Mathf.Abs(GetPlace(onTheWay).z - 0.1f) < 1e-3f, "goes through");
-        Assert.AreEqual(kind == "carries", GetPlace(onTop).x > 5f, "takes along");
+        Assert.Less(GetPlace(onTop).x, 5f, "takes nobody along");
     }
 
     [UnityTest]
@@ -192,7 +186,7 @@ public class NetworkExampleTests : GameTestBase
     {
         CreateFloor();
         CharacterMover source = CreateMover(new(0f, 0f, 20f));
-        DemoRemotePlayer remote = CreateRemote(source, Vector3.back * 20f, true, false);
+        DemoRemotePlayer remote = CreateRemote(source, Vector3.back * 20f, true);
         CharacterMover between = CreateMover(new(5f, 0f, 0f));
         yield return Run(40, tick =>
         {

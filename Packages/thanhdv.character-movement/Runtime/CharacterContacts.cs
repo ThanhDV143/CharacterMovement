@@ -160,6 +160,9 @@ namespace ThanhDV.CharacterMovement
             public bool CanStay;
             public bool DoesWalk;
 
+            /// <summary>Its way comes from elsewhere, see <see cref="CharacterMover.IsDriven"/>: nobody moves it, the others give way to it.</summary>
+            public bool IsDriven;
+
             /// <summary>Whether it has looked for a wall beside it in this tick, see <see cref="FindWall"/>.</summary>
             public bool HasLooked;
 
@@ -196,9 +199,10 @@ namespace ThanhDV.CharacterMovement
             /// <summary>Which of the walls are only others that have one right behind.</summary>
             private readonly bool[] areOthers = new bool[4];
 
-            public void Begin(Vector3 start, Vector3 end, Vector3 selfMove, Vector3 up, bool canStay)
+            public void Begin(Vector3 start, Vector3 end, Vector3 selfMove, Vector3 up, bool canStay, bool isDriven = false)
             {
                 CanStay = canStay;
+                IsDriven = isDriven;
                 Start = start;
                 Way = WayInWorld = end - start;
                 SelfMove = selfMove;
@@ -488,7 +492,7 @@ namespace ThanhDV.CharacterMovement
             /// <summary>Who has a wall right behind is as good as a wall itself for the next one. So a wall can push a long row.</summary>
             public bool IsLikeAWall(Vector3 direction)
             {
-                return IsAtWall(direction, MaxSlant);
+                return IsDriven || IsAtWall(direction, MaxSlant);
             }
 
             /// <summary>What is true for one is true for all that touch each other.</summary>
@@ -505,7 +509,7 @@ namespace ThanhDV.CharacterMovement
 
             public void Move(Vector3 by)
             {
-                if (by == Vector3.zero)
+                if (by == Vector3.zero || IsDriven)
                 {
                     return;
                 }
@@ -565,7 +569,7 @@ namespace ThanhDV.CharacterMovement
                 // However little it is, a phase has met someone.
                 bool isChanged = isAnyMoved ? mover.Contact.Moves > 0 || mover.Contact.IsStuck : mover.Contact.Blocked > 0f;
 
-                if (isChanged && !mover.Contact.IsGone)
+                if (isChanged && !mover.Contact.IsGone && !mover.Contact.IsDriven)
                 {
                     mover.EndContact(deltaTime);
                 }
@@ -770,7 +774,7 @@ namespace ThanhDV.CharacterMovement
                     Pairs[i] = pair;
                 }
 
-                if (pair.IsInTheWay && GetMissing(pair) > 1.5f * Gap)
+                if (pair.IsInTheWay && GetMissing(pair) > 1.5f * Gap && !AreBothDriven(pair))
                 {
                     bool isSent = pair.A.TryGoBack() | pair.B.TryGoBack();
                     isAnySent |= isSent;
@@ -894,7 +898,7 @@ namespace ThanhDV.CharacterMovement
 
                     float missing = GetMissing(pair);
 
-                    if (pair.IsInTheWay && missing > Tolerance)
+                    if (pair.IsInTheWay && missing > Tolerance && !AreBothDriven(pair))
                     {
                         Vector3 wayOfA = pair.A.Contact.Way;
                         Vector3 wayOfB = pair.B.Contact.Way;
@@ -914,6 +918,12 @@ namespace ThanhDV.CharacterMovement
             }
 
             return isAnyMoved;
+        }
+
+        /// <summary>Neither of them can give way here. Their places come from elsewhere, where they are told apart.</summary>
+        private static bool AreBothDriven(in Pair pair)
+        {
+            return pair.A.Contact.IsDriven && pair.B.Contact.IsDriven;
         }
 
         /// <summary>Whether what is missing besides their walks was missing already when the tick began, as nothing else has brought them closer.</summary>
@@ -1107,7 +1117,7 @@ namespace ThanhDV.CharacterMovement
             Body b = pair.B.Contact;
             float missing = GetMissing(pair);
 
-            bool isOneWalkingBlock = a.DoesWalk != b.DoesWalk && pair.RuleOfA == CharacterContact.Block && pair.RuleOfB == CharacterContact.Block;
+            bool isOneWalkingBlock = !a.IsDriven && !b.IsDriven && a.DoesWalk != b.DoesWalk && pair.RuleOfA == CharacterContact.Block && pair.RuleOfB == CharacterContact.Block;
 
             if (isOneWalkingBlock)
             {
@@ -1137,8 +1147,9 @@ namespace ThanhDV.CharacterMovement
                 b.StopWalkAtWalls();
             }
 
-            float walkOfA = canGiveBackA ? a.GetWalkAgainst(backA) : Mathf.Max(0f, -Vector3.Dot(a.SelfMove, pair.Normal));
-            float walkOfB = canGiveBackB ? b.GetWalkAgainst(backB) : Mathf.Max(0f, Vector3.Dot(b.SelfMove, pair.Normal));
+            // What one that is driven goes is no walk that it could give back.
+            float walkOfA = a.IsDriven ? 0f : canGiveBackA ? a.GetWalkAgainst(backA) : Mathf.Max(0f, -Vector3.Dot(a.SelfMove, pair.Normal));
+            float walkOfB = b.IsDriven ? 0f : canGiveBackB ? b.GetWalkAgainst(backB) : Mathf.Max(0f, Vector3.Dot(b.SelfMove, pair.Normal));
             float scale = walkOfA + walkOfB > missing ? missing / (walkOfA + walkOfB) : 1f;
             walkOfA *= scale;
             walkOfB *= scale;
@@ -1163,15 +1174,22 @@ namespace ThanhDV.CharacterMovement
 
             float alongA = canGiveBackA ? isUpToA && !isWalkBackA ? walkOfA + rest : walkOfA : 0f;
             float alongB = canGiveBackB ? isUpToB && !isWalkBackB ? walkOfB + rest : walkOfB : 0f;
-            bool isHeldA = isAtWallA || a.IsFarEnough(pair.Normal);
-            bool isHeldB = isAtWallB || b.IsFarEnough(-pair.Normal);
+
+            // One that is driven goes its way, and the other one gives all of it, along its walls where it can.
+            // Back along its walk only as far as it walked: the rest goes along the normal.
+            alongA = b.IsDriven && canGiveBackA && !isWalkBackA ? missing : alongA;
+            alongB = a.IsDriven && canGiveBackB && !isWalkBackB ? missing : alongB;
+            bool isHeldA = a.IsDriven || !b.IsDriven && (isAtWallA || a.IsFarEnough(pair.Normal));
+            bool isHeldB = b.IsDriven || !a.IsDriven && (isAtWallB || b.IsFarEnough(-pair.Normal));
             float shareOfA = walkOfA + restOfA;
             float shareOfB = missing - shareOfA;
 
             // In a throng where everyone pushes, who cannot get on stands its ground. Otherwise it would never come to rest.
             bool doBothPush = pair.RuleOfA == pair.RuleOfB;
-            bool canPushB = pair.RuleOfA == CharacterContact.Push && !(doBothPush && b.IsHeldUp) && !isHeldB;
-            bool canPushA = pair.RuleOfB == CharacterContact.Push && !(doBothPush && a.IsHeldUp) && !isHeldA;
+            // With one that is driven nobody pushes: the other one gives way, whatever the rules say.
+            bool isAnyDriven = a.IsDriven || b.IsDriven;
+            bool canPushB = pair.RuleOfA == CharacterContact.Push && !(doBothPush && b.IsHeldUp) && !isHeldB && !isAnyDriven;
+            bool canPushA = pair.RuleOfB == CharacterContact.Push && !(doBothPush && a.IsHeldUp) && !isHeldA && !isAnyDriven;
             Vector3 pushOfA = canPushB ? a.GetPush(b, -pair.Normal, shareOfA) : Vector3.zero;
             Vector3 pushOfB = canPushA ? b.GetPush(a, pair.Normal, shareOfB) : Vector3.zero;
             float pushedB = -Vector3.Dot(pushOfA, pair.Normal);

@@ -72,13 +72,6 @@ namespace ThanhDV.CharacterMovement
             set => source = value;
         }
 
-        /// <summary>
-        /// Otherwise it is in the way like any platform, also from below, but what stands on it does not go along: for example the
-        /// capsule of a character that another computer moves. True by default. Not part of a <see cref="PlatformState"/>: who changes it
-        /// while playing has to put it back as well before playing ticks again.
-        /// </summary>
-        public bool CarriesRiders { get; set; } = true;
-
         /// <summary>One for each frame that moves in the current tick, while characters move. Empty at any other time.</summary>
         internal static readonly List<MovingPlatform> OnTheirWay = new();
 
@@ -421,7 +414,7 @@ namespace ThanhDV.CharacterMovement
         {
             whole = turn = Vector3.zero;
 
-            if (!Moves || leavesRiders || !CarriesRiders)
+            if (!Moves || leavesRiders)
             {
                 return null;
             }

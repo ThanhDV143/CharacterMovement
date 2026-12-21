@@ -55,11 +55,7 @@ namespace ThanhDV.CharacterMovement
         /// <summary>The center of the round bottom stays where it is. False when there is no room, then nothing has changed.</summary>
         internal bool TrySetHeight(float height)
         {
-            if (!(height >= 2f * Radius) || float.IsInfinity(height))
-            {
-                throw new ArgumentOutOfRangeException(nameof(height), "Height must be finite and at least 2*radius.");
-            }
-
+            CheckHeight(height);
             turnQueries = 0;
 
             // Only what is added on top.
@@ -68,11 +64,26 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
+            SetHeight(height);
+            return true;
+        }
+
+        /// <summary>The same without looking for room.</summary>
+        internal void SetHeight(float height)
+        {
+            CheckHeight(height);
             Position += Up * (0.5f * (height - Height));
             Height = height;
             SetUp(Up);
             ForgetPlace();
-            return true;
+        }
+
+        private void CheckHeight(float height)
+        {
+            if (!(height >= 2f * Radius) || float.IsInfinity(height))
+            {
+                throw new ArgumentOutOfRangeException(nameof(height), "Height must be finite and at least 2*radius.");
+            }
         }
 
         internal bool IsOtherUp(Vector3 up)

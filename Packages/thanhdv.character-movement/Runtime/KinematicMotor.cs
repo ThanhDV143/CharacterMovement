@@ -1090,9 +1090,9 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>
         /// Walkable ground under the place the carry alone leads to, or null. A platform is already at its end pose, so it
-        /// may be gone from here, and something may stop the carry on the way. On a platform that does not carry, what counts
-        /// is whether it stood there before that moved. So it is for a jump from a platform that was put somewhere since: where
-        /// that only comes to at the end, it is no ground for the jump.
+        /// may be gone from here, and something may stop the carry on the way. For a jump from a platform that was put somewhere
+        /// since, what counts is whether it stood there before that moved: where that only comes to at the end, it is no ground for
+        /// the jump.
         /// </summary>
         /// <param name="takesOff">Whether the character jumps if it stands.</param>
         internal Collider FindSupportAfterCarry(Vector3[] carry, float deltaTime, out Vector3 normal, Collider carriedBy = null, Vector3 turn = default, bool takesOff = false)
@@ -1116,7 +1116,7 @@ namespace ThanhDV.CharacterMovement
             MovingPlatform platform = carry is not { Length: > 0 } ? MovingPlatform.Find(carriedBy) : null;
             bool isPut = takesOff && platform is { Moves: true, LeavesRiders: true };
 
-            if (platform is { Moves: true } && (!platform.CarriesRiders || isPut))
+            if (isPut)
             {
                 // Anything else there is far from where the character is.
                 SetFrameFilter(FrameFilter.AllButOne, platform.Frame);

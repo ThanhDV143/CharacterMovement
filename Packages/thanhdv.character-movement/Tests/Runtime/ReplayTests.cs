@@ -615,6 +615,34 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.Greater(met, 1000, "setup");
         }
 
+        /// <summary>One whose way comes from elsewhere walks through the throng and leans; where it is told to go next is part of the state.</summary>
+        [Test]
+        public void InAThrong_WithADrivenOne()
+        {
+            CreateThrong();
+            CharacterMover driven = CreateMover(new(-2f, 0.01f, 1f));
+            driven.IsDriven = true;
+            int met = 0;
+
+            PlayAgain(300, tick =>
+            {
+                Press(tick);
+                met += driven.Contacts.Length;
+                Vector3 up = Quaternion.Euler(0f, 0f, 20f * Mathf.Sin(0.05f * tick)) * Vector3.up;
+
+                if (tick == 150)
+                {
+                    driven.Teleport(new(-2f, 0.01f, 1f), up);
+                }
+                else
+                {
+                    driven.MoveTo(new(-2f + 4f * Mathf.PingPong(0.01f * tick, 1f), 0.01f, 1f), up);
+                }
+            });
+
+            Assert.Greater(met, 50, "setup");
+        }
+
         [UnityTest]
         public IEnumerator TwoScenes_DoNotTouchEachOther()
         {
@@ -1016,6 +1044,8 @@ namespace ThanhDV.CharacterMovement.Tests
         {
             CreateThrong();
             MovingPlatform platform = CreatePlatform(new(0f, 5f, 0f), Vector3.one);
+            CharacterMover driven = CreateMover(new(-2f, 0.01f, 1f));
+            driven.IsDriven = true;
 
             for (int tick = 1; tick <= 100; tick++)
             {
@@ -1047,6 +1077,7 @@ namespace ThanhDV.CharacterMovement.Tests
                     for (int tick = 0; tick < Length; tick++)
                     {
                         platform.MoveTo(new(0f, 5f + 0.01f * tick, 0f), Quaternion.identity);
+                        driven.MoveTo(new(-2f + 0.1f * tick, 0.01f, 1f));
                         Step(DeltaTime, tick == Length - 1);
                     }
                 }

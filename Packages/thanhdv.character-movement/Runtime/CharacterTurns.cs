@@ -28,6 +28,15 @@ namespace ThanhDV.CharacterMovement
 
             movers.Sort(ByPlace);
 
+            // Who is driven turns as it is told, before the others look whether there is room.
+            foreach (CharacterMover mover in movers)
+            {
+                if (mover.IsDriven && mover.WantsToTurn)
+                {
+                    mover.Turn();
+                }
+            }
+
             // All rules first. What they do, such as removing somebody, is done before anyone looks whether there is room.
             for (int i = 0; i < movers.Count; i++)
             {
