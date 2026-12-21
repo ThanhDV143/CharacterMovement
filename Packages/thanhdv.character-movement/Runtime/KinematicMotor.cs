@@ -1091,9 +1091,11 @@ namespace ThanhDV.CharacterMovement
         /// <summary>
         /// Walkable ground under the place the carry alone leads to, or null. A platform is already at its end pose, so it
         /// may be gone from here, and something may stop the carry on the way. On a platform that does not carry, what counts
-        /// is whether it stood there before that moved.
+        /// is whether it stood there before that moved. So it is for a jump from a platform that was put somewhere since: where
+        /// that only comes to at the end, it is no ground for the jump.
         /// </summary>
-        internal Collider FindSupportAfterCarry(Vector3[] carry, float deltaTime, out Vector3 normal, Collider carriedBy = null, Vector3 turn = default)
+        /// <param name="takesOff">Whether the character jumps if it stands.</param>
+        internal Collider FindSupportAfterCarry(Vector3[] carry, float deltaTime, out Vector3 normal, Collider carriedBy = null, Vector3 turn = default, bool takesOff = false)
         {
             Vector3 start = Position;
             ForgetPlace();
@@ -1111,7 +1113,10 @@ namespace ThanhDV.CharacterMovement
 
             WayOfCarry = Position - start;
 
-            if (carry is not { Length: > 0 } && MovingPlatform.Find(carriedBy) is { Moves: true, CarriesRiders: false } platform)
+            MovingPlatform platform = carry is not { Length: > 0 } ? MovingPlatform.Find(carriedBy) : null;
+            bool isPut = takesOff && platform is { Moves: true, LeavesRiders: true };
+
+            if (platform is { Moves: true } && (!platform.CarriesRiders || isPut))
             {
                 // Anything else there is far from where the character is.
                 SetFrameFilter(FrameFilter.AllButOne, platform.Frame);
@@ -1124,7 +1129,18 @@ namespace ThanhDV.CharacterMovement
                 }
             }
 
+            if (isPut)
+            {
+                SetFrameFilter(FrameFilter.One, platform.Frame);
+            }
+
             Collider support = FindSupport(out normal);
+
+            if (isPut)
+            {
+                SetFrameFilter(FrameFilter.None);
+            }
+
             Position = start;
             return support;
         }
@@ -1228,6 +1244,17 @@ namespace ThanhDV.CharacterMovement
             }
 
             return count > before;
+        }
+
+        /// <summary>A wall that the character touches here in this direction. It may stand right beside one that it has never moved into.</summary>
+        /// <param name="distance">How far it can still go that way.</param>
+        internal bool FindWall(Vector3 direction, out Vector3 normal, out float distance)
+        {
+            bool isFound = FindContact(Position, direction, ContactMargin, out Contact contact) && !IsWalkable(contact.Normal)
+                && Vector3.Dot(direction, contact.Normal) < 0f;
+            normal = isFound ? contact.Normal : Vector3.zero;
+            distance = isFound ? contact.Distance : 0f;
+            return isFound;
         }
 
         /// <summary>After the character was put somewhere else.</summary>
@@ -1415,6 +1442,10 @@ namespace ThanhDV.CharacterMovement
                 if (TryLand(contact, remaining))
                 {
                     ApplyGroundContact();
+                }
+                else if (grounded && !hasGroundLeft && TryPassBelow(contact, startHeight + Mathf.Max(0f, Vector3.Dot(carry, Up)), ref remaining))
+                {
+                    trail[trailCount++] = (Position, 1f - timeLeft);
                 }
                 else if (!grounded || !TryStepUp(contact, ref remaining, ref withoutClimb))
                 {
@@ -2659,6 +2690,30 @@ namespace ThanhDV.CharacterMovement
 
             // A ceiling parallel to the ground meets it nowhere.
             return horizontal.magnitude > PlaneTolerance ? horizontal.normalized : normal;
+        }
+
+        /// <summary>
+        /// The round edge of a step, followed as a plane, leads higher than the edge itself. What hangs low above it, like a lintel,
+        /// may still leave the way free lower down: then the character goes back down onto the ground, straight down.
+        /// </summary>
+        /// <param name="lifted">How high the character would be without its climb. What carries it up is no climb.</param>
+        private bool TryPassBelow(in Contact contact, float lifted, ref Vector3 remaining)
+        {
+            float climbed = Vector3.Dot(Position, Up) - lifted;
+            bool isOverhead = Vector3.Dot(contact.Normal, Up) < -PlaneTolerance || (contact.HasPoint && Vector3.Dot(contact.Point - Position - capOffset, Up) > 0f);
+
+            if (!isOverhead || climbed <= Skin || Vector3.ProjectOnPlane(remaining, Up).magnitude <= MinMove
+                || !FindGroundAt(Position, climbed, out Contact ground, out Vector3 normal, out _) || ground.Distance <= Skin)
+            {
+                return false;
+            }
+
+            Position -= Up * ground.Distance;
+            snapped -= Up * ground.Distance;
+            groundNormal = normal;
+            groundOffset = GetGroundOffset(ground);
+            remaining = FollowGround(Vector3.ProjectOnPlane(remaining, Up));
+            return true;
         }
 
         private bool TryStepUp(in Contact riser, ref Vector3 remaining, ref Vector3 withoutClimb)

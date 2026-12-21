@@ -286,16 +286,28 @@ namespace ThanhDV.CharacterMovement
             LastResult = result;
             jumpTimeLeft = result.Jumped ? 0f : jumpTimeLeft - deltaTime;
             airTime = result.Jumped ? float.PositiveInfinity : airTime;
-            Contact.Begin(start, simulation.Position, simulation.SelfVelocity * deltaTime, motor.Up, carry == null && !motor.HasLostPlace);
+            // On the ground its walk goes up and down the slope, as its way does.
+            Vector3 selfMove = simulation.SelfVelocity * deltaTime;
+            float rise = Vector3.Dot(motor.Up, result.SupportNormal);
+            bool hasGround = IsOnGround && result.Support != null && rise > 0f;
+
+            if (hasGround)
+            {
+                selfMove -= motor.Up * (Vector3.Dot(selfMove, result.SupportNormal) / rise);
+            }
+
+            Contact.Begin(start, simulation.Position, selfMove, motor.Up, carry == null && !motor.HasLostPlace);
 
             // Who is held back by something does not go along with the others on it.
             bool isHeldBack = Vector3.ProjectOnPlane(motor.WayOfCarry - carried, motor.Up).magnitude > MaxMissedCarry;
             Contact.Carrier = carry == null || isHeldBack ? null : platform.Frame;
             Contact.WayOfCarrier = isHeldBack ? motor.WayOfCarry : carried;
+            Contact.TurnOfCarrier = Contact.Carrier == null ? Vector3.zero : turn;
 
             if (simulation.IsPhaseDriving)
             {
-                Contact.BeginPhase(simulation.SideVelocity * deltaTime, simulation.FullVelocity * deltaTime, simulation.PhaseIntent, IsOnGround);
+                Vector3 ground = hasGround ? result.SupportNormal : IsOnGround ? motor.Up : Vector3.zero;
+                Contact.BeginPhase(simulation.SideVelocity * deltaTime, simulation.FullVelocity * deltaTime, simulation.PhaseIntent, ground);
             }
 
             contactSupport = result.Support;
@@ -333,13 +345,16 @@ namespace ThanhDV.CharacterMovement
         }
 
         /// <summary>Goes where the others leave room for it, as far as the world lets it.</summary>
-        internal void FollowContact()
+        /// <param name="isStopped">Whether the world has not let it get all the way.</param>
+        /// <returns>False when that is where it is.</returns>
+        internal bool FollowContact(out bool isStopped)
         {
             Vector3 left = Contact.Way - Contact.WayInWorld;
+            isStopped = false;
 
             if (Contact.IsGone || left.magnitude < MinShift)
             {
-                return;
+                return false;
             }
 
             contactSupport = motor.Shift(left, simulation.SelfVelocity, out contactNormal);
@@ -355,7 +370,16 @@ namespace ThanhDV.CharacterMovement
             if (missing.magnitude > MaxMissedShift)
             {
                 Contact.AddWall(-missing.normalized);
+                isStopped = true;
             }
+
+            return true;
+        }
+
+        /// <summary>See <see cref="KinematicMotor.FindWall"/>.</summary>
+        internal bool FindWall(Vector3 direction, out Vector3 normal, out float distance)
+        {
+            return motor.FindWall(direction, out normal, out distance);
         }
 
         internal void AddContact(CharacterMover other, Vector3 normal)
@@ -441,7 +465,7 @@ namespace ThanhDV.CharacterMovement
             Vector3 GetVelocity(Vector3 move)
             {
                 Vector3 velocity = move / deltaTime;
-                return isHeldDown ? velocity - motor.Up * Mathf.Max(0f, Vector3.Dot(velocity, motor.Up)) : velocity;
+                return isHeldDown ? Vector3.ProjectOnPlane(velocity, motor.Up) : velocity;
             }
 
             // The others may have turned it into a wall, also into one that it has slid along before.

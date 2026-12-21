@@ -82,16 +82,16 @@ namespace ThanhDV.CharacterMovement.Tests
             CreateBox(new(0f, -0.5f, 0f), new(200f, 1f, 200f));
         }
 
-        private CharacterMover CreateMover(Vector3 at, int collisionMask = ~0)
+        private CharacterMover CreateMover(Vector3 at, int collisionMask = ~0, float height = 1.8f)
         {
             GameObject go = new("Mover");
             created.Add(go);
             go.SetActive(false);
             go.transform.position = Origin + at;
             CapsuleCollider capsule = go.AddComponent<CapsuleCollider>();
-            capsule.height = 1.8f;
+            capsule.height = height;
             capsule.radius = Radius;
-            capsule.center = new(0f, 0.9f, 0f);
+            capsule.center = new(0f, 0.5f * height, 0f);
             CharacterMover mover = go.AddComponent<CharacterMover>();
             JsonUtility.FromJsonOverwrite($"{{\"motorSettings\":{{\"CollisionMask\":{{\"m_Bits\":{collisionMask}}}}}}}", mover);
             go.SetActive(true);
@@ -329,32 +329,51 @@ namespace ThanhDV.CharacterMovement.Tests
         public IEnumerator Walker_IsNotThrown_ByAPlatformThatTurnsBothBesideAWall([Values(1.5f, 6.3f, 11.1f)] float angle, [Values(0f, 60f, 240f, -240f)] float turnSpeed,
             [Values(0.05f, -0.05f, 1f)] float speed)
         {
-            Vector3 place = Quaternion.Euler(0f, -angle, 0f) * Vector3.right * 0.801f;
-            MovingPlatform platform = CreateBox(new(0f, -0.5f, 0f), new(20f, 1f, 20f)).AddComponent<MovingPlatform>();
-            CreateBox(new(place.x + Radius + KinematicMotor.Skin + 0.5f, 1f, 0f), new(1f, 3f, 18f)).transform.SetParent(platform.transform);
-            CharacterMover[] movers = CreateMovers(false, place, Vector3.zero);
-            Quaternion turn = Quaternion.identity;
-            Vector3 last = place;
-            float step = 0f;
-            float moved = 0f;
-            yield return Run(movers, 60, tick =>
-            {
-                Walk(movers[0], turn * Vector3.forward * Mathf.Sign(speed), Mathf.Abs(speed));
-                turn = Quaternion.Euler(0f, turnSpeed * tick * Time.fixedDeltaTime, 0f);
-                platform.MoveTo(Origin + new Vector3(0f, -0.5f, 0f), turn);
-            }, new Watched(), 30, () =>
-            {
-                Vector3 now = Quaternion.Inverse(turn) * GetPlace(movers[0]);
-                step = Mathf.Max(step, Vector3.ProjectOnPlane(now - last, Vector3.up).magnitude);
-                last = now;
-                moved = Mathf.Max(moved, Vector3.ProjectOnPlane(GetPlace(movers[1]), Vector3.up).magnitude);
-            });
-            TestContext.WriteLine($"step of the walker {step * 1000f:F2} mm, idle one {moved * 1000f:F2} mm");
+            // Without the other one in the way the walker shows how far the turning wall lets it go in a tick.
+            float free = 0f;
 
-            // Towards the other one up to half a millimetre may be left for later, and back along the wall that is up to ten times as far.
-            float limit = speed < 0f ? 5e-3f : 1e-3f;
-            Assert.Less(step, Mathf.Abs(speed) * Time.fixedDeltaTime + limit, "step of the walker on the platform");
-            Assert.Less(moved, limit, "idle one");
+            for (int run = 0; run < 2; run++)
+            {
+                Vector3 place = Quaternion.Euler(0f, -angle, 0f) * Vector3.right * 0.801f;
+                MovingPlatform platform = CreateBox(new(0f, -0.5f, 0f), new(20f, 1f, 20f)).AddComponent<MovingPlatform>();
+                CreateBox(new(place.x + Radius + KinematicMotor.Skin + 0.5f, 1f, 0f), new(1f, 3f, 18f)).transform.SetParent(platform.transform);
+                CharacterMover[] movers = CreateMovers(false, place, Vector3.zero);
+                movers[0].ContactRule = run == 0 ? _ => CharacterContact.Pass : null;
+                Quaternion turn = Quaternion.identity;
+                Vector3 last = place;
+                float step = 0f;
+                float back = 0f;
+                float moved = 0f;
+                Vector3 walked = Vector3.zero;
+                yield return Run(movers, 60, tick =>
+                {
+                    walked = turn * Vector3.forward * Mathf.Sign(speed);
+                    Walk(movers[0], walked, Mathf.Abs(speed));
+                    turn = Quaternion.Euler(0f, turnSpeed * tick * Time.fixedDeltaTime, 0f);
+                    platform.MoveTo(Origin + new Vector3(0f, -0.5f, 0f), turn);
+                }, new Watched(), 30, () =>
+                {
+                    Vector3 now = Quaternion.Inverse(turn) * GetPlace(movers[0]);
+                    step = Mathf.Max(step, Vector3.ProjectOnPlane(now - last, Vector3.up).magnitude);
+                    back = Mathf.Max(back, -Vector3.Dot(now - last, Quaternion.Inverse(turn) * walked));
+                    last = now;
+                    moved = Mathf.Max(moved, Vector3.ProjectOnPlane(GetPlace(movers[1]), Vector3.up).magnitude);
+                });
+                TestContext.WriteLine($"step of the walker {step * 1000f:F2} mm, back {back * 1000f:F2} mm, idle one {moved * 1000f:F2} mm");
+                DestroyAll();
+
+                if (run == 0)
+                {
+                    free = step;
+                    continue;
+                }
+
+                Assert.Less(step, Mathf.Max(free, Mathf.Abs(speed) * Time.fixedDeltaTime) + 1e-4f, "step of the walker on the platform");
+                // Known limitation: squeezed into a gap narrower than itself beside the wall, on a platform that turns fast, it trembles a little.
+                bool isWedged = speed < 0f && place.x < 2f * Radius;
+                Assert.Less(back, isWedged ? 2e-4f : 1e-4f, "the walker went back");
+                Assert.Less(moved, 1e-4f, "idle one");
+            }
         }
 
         /// <summary>The platform turns and goes ahead, but a wall that stands still holds one of the two. They do not meet.</summary>
@@ -403,19 +422,19 @@ namespace ThanhDV.CharacterMovement.Tests
             TestAssert.AreEqual(Vector3.forward * wayOfOther, ways[1], "the other one", 1e-3f);
         }
 
-        /// <summary>Seen from the platform its way is bent, and that is taken as straight. It may only cost it as much as the bend, and never the other one.</summary>
+        /// <summary>Seen from the platform its way is bent. That costs it nothing, and never the other one.</summary>
         [UnityTest]
-        public IEnumerator Idle_IsNotMoved_ByWhoeverWalksAgainstTheTurn([Values(60f, 240f)] float turnSpeed)
+        public IEnumerator Idle_IsNotMoved_ByWhoeverWalksAgainstTheTurn([Values(60f, 240f, -240f)] float turnSpeed, [Values] bool isWithTheTurn)
         {
             Vector3 place = Vector3.right * 0.801f;
             CharacterMover[] movers = CreateMovers(false, place, Vector3.zero);
             Vector3[] ways = new Vector3[2];
-            Vector3 against = place - Quaternion.Euler(0f, -turnSpeed * Time.fixedDeltaTime, 0f) * place;
+            Vector3 carry = Quaternion.Euler(0f, -turnSpeed * Time.fixedDeltaTime, 0f) * place - place;
+            Vector3 walk = isWithTheTurn ? carry : -carry;
             yield return RunTurn(movers, Vector3.zero, -turnSpeed,
-                () => movers[0].BeginPhase(TestPhase.Endless(against.normalized, against.magnitude / Time.fixedDeltaTime, GravityMode.Apply, false)), ways);
-            float bend = 0.801f * (1f - Mathf.Cos(turnSpeed * Time.fixedDeltaTime * Mathf.Deg2Rad));
-            TestAssert.AreEqual(Vector3.zero, ways[0], "the one that walks", bend + 1e-3f);
-            TestAssert.AreEqual(Vector3.zero, ways[1], "idle one", 1e-3f);
+                () => movers[0].BeginPhase(TestPhase.Endless(walk.normalized, walk.magnitude / Time.fixedDeltaTime, GravityMode.Apply, false)), ways);
+            TestAssert.AreEqual(carry + walk, ways[0], "the one that walks", 5e-5f);
+            TestAssert.AreEqual(Vector3.zero, ways[1], "idle one", 5e-5f);
         }
 
         /// <summary>It only clips the other one within the tick, and is past it at the end.</summary>
@@ -458,6 +477,94 @@ namespace ThanhDV.CharacterMovement.Tests
                 }
             }, new Watched());
             TestContext.WriteLine($"ways {ways[0]:F5} {ways[1]:F5}");
+        }
+
+        /// <summary>
+        /// Two balls on a slope walk into each other as fast, one down it and one across. So the normal leans, and each gives back as
+        /// much: its walk counts along the slope.
+        /// </summary>
+        [UnityTest]
+        public IEnumerator Walkers_OnASlope_GiveBackAsMuch_WhenTheyComeAsFast()
+        {
+            Quaternion slope = Quaternion.Euler(0f, 0f, 30f);
+            Vector3 up = slope * Vector3.up;
+            Vector3 down = slope * Vector3.left;
+            Vector3 normal = (down - Vector3.forward).normalized;
+            CreateBox(-0.5f * up, new(40f, 1f, 40f)).transform.rotation = slope;
+            Vector3 place = up * (Radius + 0.01f) - Vector3.up * Radius;
+            CharacterMover[] movers = { CreateMover(place, ~0, 2f * Radius), CreateMover(place + normal * 1.6f, ~0, 2f * Radius) };
+            Vector3[] last = Array.ConvertAll(movers, GetPlace);
+            int ticks = 0;
+            float worst = 0f;
+            yield return Run(movers, 50, tick =>
+            {
+                Walk(movers[0], Vector3.left, 1f);
+                Walk(movers[1], Vector3.forward, 1f);
+            }, new Watched(), 30, () =>
+            {
+                Vector3[] now = Array.ConvertAll(movers, GetPlace);
+                Vector3 apart = (last[1] - last[0]).normalized;
+                float imbalance = Vector3.Dot(now[0] - last[0], apart) + Vector3.Dot(now[1] - last[1], apart);
+                worst = ++ticks > 20 ? Mathf.Max(worst, Mathf.Abs(imbalance)) : worst;
+                last = now;
+            });
+            float distance = (GetPlace(movers[1]) - GetPlace(movers[0])).magnitude;
+            TestContext.WriteLine($"worst {worst * 1000f:F3} mm, apart {distance:F4}");
+            Assert.AreEqual(2f * Radius, distance, 2e-3f, "they touch");
+            Assert.Less(worst, 5e-5f, "one comes closer than the other");
+        }
+
+        /// <summary>A phase on a slope ends on another ball that is half aside. So the contact leans, and what is left goes along the ball as the slope leads it.</summary>
+        [UnityTest]
+        public IEnumerator Phase_LeavesNothingTowardsTheOther_OnASlope([Values] bool isUphill)
+        {
+            Quaternion slope = Quaternion.Euler(0f, 0f, 30f);
+            Vector3 up = slope * Vector3.up;
+            Vector3 down = slope * Vector3.left;
+            Vector3 normal = ((isUphill ? -down : down) + Vector3.forward).normalized;
+            CreateBox(-0.5f * up, new(40f, 1f, 40f)).transform.rotation = slope;
+            Vector3 place = up * (Radius + 0.01f) - Vector3.up * Radius;
+            CharacterMover[] movers = { CreateMover(place, ~0, 2f * Radius), CreateMover(place + normal * (2f * Radius + 0.04f), ~0, 2f * Radius) };
+            movers[1].Frozen = true;
+            Vector3 velocity = Vector3.zero;
+            Vector3 towards = Vector3.zero;
+            Vector3 met = Vector3.zero;
+            yield return Run(movers, 3, tick =>
+            {
+                if (tick == 2)
+                {
+                    met = GetMeeting(GetPlace(movers[0]), GetPlace(movers[1]), isUphill ? Vector3.right : Vector3.left, up);
+                    movers[0].TryBeginPhase(new VelocityPhase(isUphill ? Vector3.right : Vector3.left, 18f, 0.01f, float.PositiveInfinity, endOnContact: true), 0, out int _);
+                }
+                else if (tick == 3)
+                {
+                    velocity = movers[0].Velocity;
+                    towards = (GetPlace(movers[1]) - GetPlace(movers[0])).normalized;
+                }
+            }, new Watched());
+            Assert.AreEqual(PhaseEndReason.Contact, movers[0].LastPhaseEnd.Reason);
+
+            // As the ground leads it, straight up or down onto the slope.
+            Vector3 alongSlope = velocity - Vector3.up * (Vector3.Dot(velocity, up) / Vector3.Dot(Vector3.up, up));
+            TestContext.WriteLine($"velocity {velocity:F4}, along the slope {alongSlope:F4}");
+            Assert.Greater(alongSlope.magnitude, 1f, "setup: it slides along");
+
+            // It has slid on around the ball since it met it, so it goes away from it a little.
+            Assert.Less(Vector3.Dot(alongSlope, towards), 1e-4f, "towards it");
+
+            // Where it met the ball only as far as that is known here: they touch about a millimetre farther apart than the balls.
+            Assert.AreEqual(0f, Vector3.Dot(alongSlope, met), 0.03f, "towards it where they met");
+        }
+
+        /// <summary>Where one that goes straight along the slope first touches the other one, as seen from that one.</summary>
+        private static Vector3 GetMeeting(Vector3 place, Vector3 other, Vector3 direction, Vector3 up)
+        {
+            Vector3 way = (direction - Vector3.up * (Vector3.Dot(direction, up) / Vector3.Dot(Vector3.up, up))).normalized;
+            Vector3 apart = place - other;
+            float near = Vector3.Dot(way, apart);
+            float distance = 2f * Radius + 5e-4f;
+            float along = -near - Mathf.Sqrt(near * near - apart.sqrMagnitude + distance * distance);
+            return (other - place - way * along).normalized;
         }
 
         /// <summary>Each gives back what brings it closer, the one its walk and the other one what the platform does. However slowly.</summary>

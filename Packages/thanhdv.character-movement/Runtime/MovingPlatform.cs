@@ -84,6 +84,9 @@ namespace ThanhDV.CharacterMovement
 
         internal bool Moves => !AreSame(start, end);
 
+        /// <summary>Put somewhere since the last tick: what stood on it does not go along.</summary>
+        internal bool LeavesRiders => leavesRiders;
+
         internal PhysicsScene World { get; private set; }
 
         private void Awake()

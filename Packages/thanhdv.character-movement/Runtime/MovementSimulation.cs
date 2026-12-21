@@ -497,9 +497,10 @@ namespace ThanhDV.CharacterMovement
             lastGroundNormal = IsGrounded ? supportNormal : lastGroundNormal;
 
             // Checked again: the ground or the character may have been moved since the last tick.
-            bool supported = motor.FindSupportAfterCarry(carryDisplacements, deltaTime, out Vector3 groundNormal, Support, carrierTurn) != null;
+            bool takesOff = !hasPhase && !input.Frozen && input.Jump && GetPull() > 0f;
+            bool supported = motor.FindSupportAfterCarry(carryDisplacements, deltaTime, out Vector3 groundNormal, Support, carrierTurn, takesOff) != null;
             bool grounded = supported && !IsRising;
-            bool jumps = !hasPhase && !input.Frozen && input.Jump && GetPull() > 0f && (grounded || (input.JumpsLate && !IsRising && motor.IsWalkable(lastGroundNormal)));
+            bool jumps = takesOff && (grounded || (input.JumpsLate && !IsRising && motor.IsWalkable(lastGroundNormal)));
             Vector3 velocity = SelfVelocity;
 
             if (grounded)

@@ -1395,11 +1395,42 @@ namespace ThanhDV.CharacterMovement.Tests
                 blocked += result.IntentBlocked ? 1 : 0;
             }
 
-            // A fast one that only just fits may knock its head on the way up.
-            Assert.LessOrEqual(blocked, speed == 8f && room == 0.01f ? 2 : 0);
+            Assert.AreEqual(0, blocked);
 
             Assert.Greater(motor.Position.x, 2.3f);
             Assert.AreEqual(rise + 0.9f + KinematicMotor.Skin, motor.Position.y, KinematicMotor.Skin);
+        }
+
+        /// <summary>What lifts the character is no climb: below a ceiling the lift stops, and the rest of the way is gone.</summary>
+        [Test]
+        public void Carry_UpAndAhead_BelowACeiling_GoesAllTheWayAhead([Values(0f, 2f)] float speed)
+        {
+            CreateBox(new(0f, -0.5f, 0f), new(12f, 1f, 12f));
+            CreateBox(new(0f, 1.83f + 0.5f, 0f), new(12f, 1f, 12f));
+            KinematicMotor motor = new(PhysicsScene, 0.4f, 1.8f, new(0f, 0.902f, 0f));
+
+            motor.Move(new MovementRequest { SelfVelocity = Vector3.right * speed, TrackedIntent = Vector3.right, CarryDisplacements = new[] { new Vector3(0.2f, 0.2f, 0f) } }, 0.02f);
+
+            Assert.AreEqual(0.2f + speed * 0.02f, motor.Position.x, 1e-3f, $"y {motor.Position.y:F4}");
+        }
+
+        /// <summary>Where the character does not fit below it on the step, it is in the way.</summary>
+        [Test]
+        public void Step_BelowALintelThatIsTooLow_Blocks([Values(0.1f, 0.25f)] float rise, [Values(-0.1f, 0f, 0.1f)] float behind, [Values(0.5f, 4f, 8f)] float speed)
+        {
+            CreateBox(new(0f, -0.5f, 0f), new(12f, 1f, 12f));
+            CreateBox(new(3f, rise * 0.5f, 0f), new(4f, rise, 12f));
+            CreateBox(new(1.25f + behind, rise + 1.8f - 0.01f + 0.5f, 0f), new(0.5f, 1f, 12f));
+            KinematicMotor motor = new(PhysicsScene, 0.4f, 1.8f, new(0.4f, 0.9f + KinematicMotor.Skin, 0f));
+            bool isBlocked = false;
+
+            for (float x = 0.4f; x < 2.5f; x += speed * 0.02f)
+            {
+                isBlocked |= motor.Move(new MovementRequest { SelfVelocity = Vector3.right * speed, TrackedIntent = Vector3.right }, 0.02f).IntentBlocked;
+            }
+
+            Assert.IsTrue(isBlocked);
+            Assert.Less(motor.Position.x, 1f);
         }
 
         /// <summary>Only a step that can be climbed may be left to the next move.</summary>

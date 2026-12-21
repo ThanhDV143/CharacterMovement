@@ -722,5 +722,61 @@ namespace ThanhDV.CharacterMovement.Tests.Game
             MovementRunner.Step(scene.GetPhysicsScene(), DeltaTime);
             Assert.AreEqual(floor == Floor.BelowTheCharacter, mover.LastResult.Jumped);
         }
+
+        /// <summary>Who stood on it where it was put may jump, at once, and is not carried. Where it only comes to at the end it is no ground for that.</summary>
+        [Test]
+        public void AJump_FromALift_ThatWasPutThere_AndGoesOnInTheSameTick_Works([Values("down", "aside", "turned", "back from afar", "back from afar onto a floor", "overhead")] string way, [Values] bool carries)
+        {
+            Scene scene = CreateScene();
+            GameObject go = Create(scene, "Lift", Vector3.zero);
+            BoxCollider box = go.AddComponent<BoxCollider>();
+            box.size = new(2f, 1f, 2f);
+            box.center = new(0f, -0.5f, 0f);
+            MovingPlatform lift = go.AddComponent<MovingPlatform>();
+            lift.CarriesRiders = carries;
+            go.SetActive(true);
+            CharacterMover mover = CreateCharacter<CharacterMover>(scene, Vector3.up * 0.002f);
+            mover.JumpTolerance = 0f;
+            Physics.SyncTransforms();
+
+            for (int i = 0; i < 5; i++)
+            {
+                MovementRunner.Step(scene.GetPhysicsScene(), DeltaTime);
+            }
+
+            Assert.AreSame(box, mover.Support, "setup");
+            Vector3 start = mover.Position;
+            (Vector3 put, Quaternion putTurn, Vector3 to, Quaternion toTurn) = way switch
+            {
+                "down" => (Vector3.zero, Quaternion.identity, Vector3.down * 0.5f, Quaternion.identity),
+                "aside" => (Vector3.zero, Quaternion.identity, Vector3.right * 3f, Quaternion.identity),
+                "turned" => (Vector3.right * 0.5f, Quaternion.Euler(0f, 45f, 0f), new Vector3(0.5f, -0.5f, 0f), Quaternion.Euler(0f, 90f, 0f)),
+                "back from afar" or "back from afar onto a floor" => (Vector3.right * 10f, Quaternion.identity, Vector3.zero, Quaternion.identity),
+                _ => (Vector3.up * 3f, Quaternion.identity, Vector3.up * 3.5f, Quaternion.identity),
+            };
+            bool mayJump = way is not ("back from afar" or "overhead");
+
+            if (way == "back from afar onto a floor")
+            {
+                CreateBox(scene, Vector3.down * 0.5f, new(2f, 1f, 2f));
+            }
+
+            lift.Teleport(put, putTurn);
+            lift.MoveTo(to, toTurn);
+            mover.Jump();
+            MovementRunner.Step(scene.GetPhysicsScene(), DeltaTime);
+            Assert.AreEqual(mayJump, mover.LastResult.Jumped);
+            Assert.AreEqual(Vector3.zero, mover.PlatformVelocity);
+            int jumps = mover.LastResult.Jumped ? 1 : 0;
+
+            for (int i = 0; i < 10; i++)
+            {
+                MovementRunner.Step(scene.GetPhysicsScene(), DeltaTime);
+                jumps += mover.LastResult.Jumped ? 1 : 0;
+            }
+
+            Assert.AreEqual(mayJump ? 1 : 0, jumps);
+            Assert.AreEqual(0f, Vector3.ProjectOnPlane(mover.Position - start, Vector3.up).magnitude, 1e-4f);
+        }
     }
 }
