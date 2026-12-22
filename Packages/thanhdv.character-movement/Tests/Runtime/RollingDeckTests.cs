@@ -17,8 +17,8 @@ namespace ThanhDV.CharacterMovement.Tests
         private const float WalkFrom = 0.2f;
         private const float PassingAngle = 10f;
 
-        /// <summary>How deep the head of one that runs may get into the rear edge of what it has just passed, within a tick and above 30 degrees per second.</summary>
-        private const float MaxGraze = 3e-3f;
+        /// <summary>How deep the head may get into what it passes, also within a tick.</summary>
+        private const float MaxGraze = 5e-4f;
         private static readonly string[] Kinds = { "beside a wall", "into a wall", "along a wall", "corridor", "rail", "step", "ramp", "bank", "gentle bank", "below a beam" };
         private static readonly Vector3 PostSize = new(0.2f, 3f, 0.2f);
         private readonly List<GameObject> created = new();
@@ -58,6 +58,9 @@ namespace ThanhDV.CharacterMovement.Tests
             /// <summary>Center of the round bottom after each tick, as seen from the deck.</summary>
             public readonly List<Vector3> Path = new();
 
+            /// <summary>How long the walk takes to the post. Shorter where the deck turns fast, so that it does not turn over before.</summary>
+            public float Approach => Mathf.Min(0.25f + 0.5f / Speed, 45f / Mathf.Abs(Rate));
+
             public Quaternion GetTurn(float time)
             {
                 if (Angle != null)
@@ -65,8 +68,9 @@ namespace ThanhDV.CharacterMovement.Tests
                     return Quaternion.AngleAxis(Angle(time), Axis);
                 }
 
-                // It starts to turn when the walk begins, and has the same angle whenever the walk gets to the post.
-                return Quaternion.AngleAxis(PassingAngle * Mathf.Sign(Rate) + Rate * (Mathf.Max(time, WalkFrom) - WalkFrom - 0.25f - 0.5f / Speed), Axis);
+                // It starts to turn when the walk begins, and has the same angle whenever the walk gets to the post. It stops before
+                // it is too steep to stand on.
+                return Quaternion.AngleAxis(Mathf.Clamp(PassingAngle * Mathf.Sign(Rate) + Rate * (Mathf.Max(time, WalkFrom) - WalkFrom - Approach), -40f, 40f), Axis);
             }
         }
 
@@ -196,14 +200,23 @@ namespace ThanhDV.CharacterMovement.Tests
 
             for (int tick = 1; tick < ride.Path.Count; tick++)
             {
-                for (int i = 0; i < 20; i++)
+                // The deck turns at an even speed within a tick, whatever it does from one to the next. The walk keeps its heading,
+                // and so turns the other way as seen from the deck, as far as that turns about up. The feet stay on the deck.
+                Quaternion before = ride.GetTurn(tick * Time.fixedDeltaTime);
+                Quaternion after = ride.GetTurn((tick + 1) * Time.fixedDeltaTime);
+                Vector3 upAtEnd = Quaternion.Inverse(after) * Vector3.up;
+
+                for (int i = 0; i < 40; i++)
                 {
-                    float share = i / 20f;
-                    Vector3 low = Vector3.Lerp(ride.Path[tick - 1], ride.Path[tick], share) - post;
+                    float share = i / 40f;
+                    Quaternion turn = Quaternion.Slerp(before, after, share);
+                    (Quaternion.Inverse(turn) * after).ToAngleAxis(out float angle, out Vector3 axis);
+                    Quaternion rest = Quaternion.AngleAxis(Mathf.DeltaAngle(0f, angle) * Vector3.Dot(axis, upAtEnd), upAtEnd);
+                    Vector3 low = ride.Path[tick - 1] + rest * (ride.Path[tick] - ride.Path[tick - 1]) * share - post;
 
                     if (Mathf.Abs(low.z) < 1f)
                     {
-                        Vector3 up = Quaternion.Inverse(ride.GetTurn((tick + share) * Time.fixedDeltaTime)) * Vector3.up;
+                        Vector3 up = Quaternion.Inverse(turn) * Vector3.up;
                         least = Mathf.Min(least, GetDistance(low, up * (Height - 2f * Radius)) - Radius);
                     }
                 }
@@ -269,14 +282,14 @@ namespace ThanhDV.CharacterMovement.Tests
         /// that it misses, nor get through one that it does not miss.
         /// </summary>
         [UnityTest]
-        public IEnumerator WalksPastAPost([Values(50, 60)] int hertz, [Values(2f, 6f)] float speed)
+        public IEnumerator WalksPastAPost([Values(30, 50, 60)] int hertz, [Values(2f, 6f)] float speed)
         {
             Time.fixedDeltaTime = 1f / hertz;
             List<Ride> free = new();
 
-            foreach (Vector3 axis in new[] { Vector3.forward, new Vector3(0.3f, 0.3f, 0.9f).normalized, new Vector3(0.9f, 0f, 0.4f).normalized })
+            foreach (Vector3 axis in new[] { Vector3.forward, new Vector3(0.3f, 0.3f, 0.9f).normalized, new Vector3(0.9f, 0f, 0.4f).normalized, Vector3.up })
             {
-                foreach (float rate in new[] { -90f, -30f, 10f, 30f, 60f, 90f })
+                foreach (float rate in new[] { -240f, -90f, -30f, 10f, 30f, 60f, 90f, 120f, 240f })
                 {
                     free.Add(new Ride { Axis = axis, Rate = rate, Speed = speed, Origin = new(0f, 0f, 20f * (free.Count - 9)) });
                 }
@@ -292,7 +305,7 @@ namespace ThanhDV.CharacterMovement.Tests
                 {
                     float near = 0.2f;
                     float far = 1.2f;
-                    Vector3 GetPost(float aside) => new(aside, 2f, 0.25f * speed + 0.5f + along);
+                    Vector3 GetPost(float aside) => new(aside, 2f, speed * ride.Approach + along);
 
                     for (int i = 0; i < 20; i++)
                     {
@@ -309,6 +322,9 @@ namespace ThanhDV.CharacterMovement.Tests
                 }
             }
 
+            // The same without the post, where each one is: far from the origin, the walk drifts a little.
+            List<Ride> alone = rides.Select(ride => new Ride { Axis = ride.Axis, Rate = ride.Rate, Speed = speed, Origin = ride.Origin }).ToList();
+            yield return Run(alone, 0.8f);
             yield return Run(rides, 0.8f);
             List<string> wrong = new();
             float deepest = 0f;
@@ -316,11 +332,11 @@ namespace ThanhDV.CharacterMovement.Tests
             for (int i = 0; i < rides.Count; i++)
             {
                 (Ride before, float aside) = compared[i];
-                float led = rides[i].Path.Zip(before.Path, (a, b) => (a - b).magnitude).Max();
+                float led = rides[i].Path.Zip(alone[i].Path, (a, b) => (a - b).magnitude).Max();
                 float gap = GetLeastGap(rides[i], rides[i].Post.Value);
                 deepest = Mathf.Min(deepest, gap);
 
-                if (aside > 0f ? led > 1e-3f : gap < (Mathf.Abs(before.Rate) > 30f ? -MaxGraze : -1e-3f))
+                if (aside > 0f ? led > 1e-3f : gap < -MaxGraze)
                 {
                     wrong.Add($"axis {before.Axis} at {before.Rate} degrees per second, post {aside * 1000f} mm aside: led {led * 1000f:F1} mm away, gap {gap * 1000f:F1} mm");
                 }
@@ -467,32 +483,36 @@ namespace ThanhDV.CharacterMovement.Tests
             TestAssert.AreEqual(reached[1], reached[0], "place", corner.Tolerance);
         }
 
-        /// <summary>The head gets away from the wall meanwhile, or towards it. Compared with one in small steps.</summary>
+        /// <summary>
+        /// The head gets away from the wall meanwhile, or towards it. Compared with one in small steps. A wall that is only as high as
+        /// the head does not stop the walk while the head gets away from it faster: the head rests against it first.
+        /// </summary>
         [UnityTest]
-        public IEnumerator WalksIntoAWall_WhileTheDeckTurns([Values(50, 60)] int hertz, [Values(1f, 4f)] float speed)
+        public IEnumerator WalksIntoAWall_WhileTheDeckTurns([Values(50, 60)] int hertz, [Values(1f, 4f)] float speed, [Values] bool isHeadHigh)
         {
             const int Finer = 12;
             List<Ride>[] runs = { new(), new() };
+            float hold = isHeadHigh ? 0.3f / speed : 0f;
 
             for (int run = 0; run < 2; run++)
             {
                 Time.fixedDeltaTime = 1f / (run == 0 ? hertz : Finer * hertz);
 
-                foreach (float rate in new[] { -90f, -60f, -30f, 30f, 60f, 90f })
+                foreach (float rate in isHeadHigh ? new[] { -90f, -60f, -30f } : new[] { -90f, -60f, -30f, 30f, 60f, 90f })
                 {
                     foreach (float ahead in new[] { 0.1f, 0.13f, 0.16f })
                     {
                         Ride ride = new()
                         {
                             Axis = Vector3.forward, Rate = rate, Speed = speed, Way = Vector3.right, Origin = new(0f, 0f, 20f * (runs[run].Count - 9)),
-                            Angle = time => Mathf.Clamp(-Mathf.Sign(rate) * 10f + rate * Mathf.Max(0f, time - WalkFrom), -10f, 10f),
+                            Angle = time => Mathf.Clamp(-Mathf.Sign(rate) * 10f + rate * Mathf.Max(0f, time - WalkFrom - hold), -10f, 10f),
                         };
-                        ride.Boxes.Add((new(Radius + 0.2f + ahead + 0.5f, 2.5f, 0f), new(1f, 3f, 8f), 0f));
+                        ride.Boxes.Add((new(Radius + 0.2f + ahead + 0.5f, isHeadHigh ? 3.6f : 2.5f, 0f), new(1f, 3f, 8f), 0f));
                         runs[run].Add(ride);
                     }
                 }
 
-                yield return Run(runs[run], WalkFrom + 0.5f);
+                yield return Run(runs[run], WalkFrom + 0.5f + hold);
             }
 
             float worst = 0f;

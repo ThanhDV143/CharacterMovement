@@ -181,6 +181,33 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.AreEqual(0.205f, motor.Position.z, 2e-3f);
         }
 
+        /// <summary>
+        /// The head starts a little inside a wall on the platform that is only as high as the head. The platform tilts it away from
+        /// there faster than the rider walks towards it, so the walk goes on.
+        /// </summary>
+        [Test]
+        public void MountedWallAtTheHead_ThatTheTiltTakesAway_DoesNotStopTheWalk()
+        {
+            const float Walk = 0.008f;
+            Vector3 turn = new(0f, 1f, -2f);
+            Vector3 head = Quaternion.AngleAxis(turn.magnitude, turn) * Vector3.up * (Height - 2f * Radius);
+            float face = Arm + head.x + Radius - 2e-4f;
+            Rigidbody platform = CreatePlatform((new Vector3(face + 0.5f, Foot + Height * 0.5f, 0f), new Vector3(1f, 1f, 4f)));
+            Collider floor = platform.GetComponentInChildren<Collider>();
+
+            KinematicMotor motor = new(PhysicsScene, Radius, Height, Start);
+            motor.Move(new MovementRequest
+            {
+                Carrier = floor,
+                CarrierTurn = turn,
+                CarryDisplacements = new[] { Vector3.zero },
+                SelfVelocity = Vector3.right * Walk / DeltaTime,
+                TrackedIntent = Vector3.right,
+            }, DeltaTime);
+
+            Assert.AreEqual(Arm + Walk, motor.Position.x, 5e-4f);
+        }
+
         /// <summary>The walk is headed for the pillar, but a wall of the world leads the rider past it.</summary>
         [Test]
         public void TurningMountedPillar_IsNotMet_WhereTheWorldLeadsPastIt()
@@ -362,8 +389,10 @@ namespace ThanhDV.CharacterMovement.Tests
         /// would on a level platform.
         /// </summary>
         [Test]
-        public void StepOnThePlatform_LeadsWhereALevelFloorLeads([Values(0f, 3f, -3f)] float turn, [Values(1, 3)] int segments, [Values(1, 2)] int walls, [Values] bool withMountedWall)
+        public void StepOnThePlatform_LeadsWhereALevelFloorLeads([Values(0f, 3f, -3f)] float turn, [Values(1, 3)] int segments, [Values(1, 2)] int walls, [ValueSource(nameof(Tilts))] (float roll, bool withMountedWall) tilt)
         {
+            (float roll, bool withMountedWall) = tilt;
+            Vector3 carrierTurn = new(0f, turn, roll);
             System.Random random = new(7);
             float worst = 0f;
             string worstCase = "";
@@ -400,7 +429,7 @@ namespace ThanhDV.CharacterMovement.Tests
                         CreateBox(mountedAt, new(40f, 4f, 1f), mountedTurn).transform.SetParent(platform.transform, true);
                     }
 
-                    platform.transform.SetPositionAndRotation(carry, Quaternion.Euler(0f, turn, 0f));
+                    platform.transform.SetPositionAndRotation(carry, Quaternion.AngleAxis(carrierTurn.magnitude, carrierTurn));
                     BoxCollider[] boxes = new BoxCollider[walls];
 
                     for (int w = 0; w < walls; w++)
@@ -418,7 +447,7 @@ namespace ThanhDV.CharacterMovement.Tests
                     {
                         Carrier = platform.GetComponentInChildren<Collider>(),
                         CarryDisplacements = carries,
-                        CarrierTurn = Vector3.up * turn,
+                        CarrierTurn = carrierTurn,
                         SelfVelocity = walk / DeltaTime,
                         TrackedIntent = walk.normalized,
                     }, DeltaTime);
@@ -445,6 +474,9 @@ namespace ThanhDV.CharacterMovement.Tests
                 return Mathf.Lerp(from, to, (float)random.NextDouble());
             }
         }
+
+        /// <summary>A platform that also tilts a little, with nothing mounted on it.</summary>
+        private static readonly (float, bool)[] Tilts = { (0f, false), (0f, true), (0.01f, false) };
 
         /// <summary>The ceiling leaves no room to climb. Then the step holds the character, and what lies beyond it is never met.</summary>
         [Test]
