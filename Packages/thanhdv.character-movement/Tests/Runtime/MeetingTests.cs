@@ -390,5 +390,173 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.IsFalse(result.Crushed);
             Assert.Greater(motor.Position.y, 0.06f, "lifted");
         }
+
+        /// <summary>A wall closes the gap to another one behind a rider, that only gets away because it walks meanwhile.</summary>
+        [Test]
+        public void Rider_WalksOutOfAGapThatCloses([Values(0f, 0.05f, 0.1f, 0.2f)] float walk, [Values] bool isRider)
+        {
+            BoxCollider deck = CreateBox(new(0f, -0.5f, 0f), new(60f, 1f, 60f));
+            CreateBox(new(0.905f, 1.5f, 0f), new(1f, 3f, 20f));
+            Vector3 wallEnd = new(-0.88f, 1.5f, -5f);
+            MovingPlatform wall = CreateMoving(wallEnd + Vector3.left * 0.05f, new(1f, 3f, 10f));
+            KinematicMotor motor = new(PhysicsScene, 0.4f, Height, new(0f, 0.5f * Height + KinematicMotor.Skin, 0.02f));
+            MovementRequest request = new() { SelfVelocity = Vector3.forward * (walk / 0.02f), TrackedIntent = Vector3.forward };
+
+            if (isRider)
+            {
+                request.Carrier = deck;
+                request.CarryDisplacements = new[] { Vector3.zero };
+            }
+
+            MovementResult result = default;
+            Tick(wall, wallEnd, () => result = motor.Move(request, 0.02f));
+            Assert.AreEqual(walk == 0f, result.Crushed);
+            Assert.GreaterOrEqual(motor.Position.z, 0.02f + walk - 1e-3f);
+        }
+
+        /// <summary>Walls that come from several sides: center, width, yaw and velocity of each.</summary>
+        private static readonly (Vector3 Walk, (Vector3 Center, float Width, float Yaw, Vector3 Velocity)[] Walls)[] Closing =
+        {
+            (new(1.08f, 0f, 1.47f), new[]
+            {
+                (new Vector3(-0.148f, 1.5f, 0.841f), 1.513f, 21.6f, new Vector3(-1.37f, 0f, -8.41f)),
+                (new Vector3(-0.215f, 1.5f, -0.58f), 2.423f, 231.3f, new Vector3(7.63f, 0f, 5.25f)),
+            }),
+            (new(0.184f, 0f, -0.141f), new[]
+            {
+                (new Vector3(0.644f, 1.5f, 0.072f), 1.684f, 84.5f, new Vector3(-8.62f, 0f, -0.47f)),
+                (new Vector3(-0.687f, 1.5f, -0.268f), 0.688f, 246f, new Vector3(3.56f, 0f, 1.69f)),
+            }),
+            (new(4.703f, 0f, 3.616f), new[]
+            {
+                (new Vector3(0.647f, 1.5f, -0.272f), 1.263f, 144.6f, new Vector3(-2.11f, 0f, 7.64f)),
+                (new Vector3(-0.12f, 1.5f, -0.685f), 2.52f, 166.8f, new Vector3(-2f, 0f, 4.96f)),
+                (new Vector3(0.406f, 1.5f, 0.558f), 1.235f, 10.2f, new Vector3(1.06f, 0f, -8.4f)),
+            }),
+
+            // Nearly parallel. They squeeze it along as far as the shorter one goes.
+            (new(2.572f, 0f, -3.494f), new[]
+            {
+                (new Vector3(-0.713f, 1.5f, 0.22f), 1.435f, 287.6f, new Vector3(7.73f, 0f, -1.27f)),
+                (new Vector3(0.558f, 1.5f, -0.345f), 0.785f, 101.5f, new Vector3(-9.14f, 0f, 0.24f)),
+            }),
+            (new(0.148f, 0f, 0.014f), new[]
+            {
+                (new Vector3(0.604f, 1.5f, 0.007f), 0.765f, 110.8f, new Vector3(-5.43f, 0f, 1.78f)),
+                (new Vector3(-0.445f, 1.5f, 0.443f), 2.714f, 317.7f, new Vector3(2.67f, 0f, -6.21f)),
+                (new Vector3(-0.35f, 1.5f, 0.868f), 2.511f, 299.4f, new Vector3(8.18f, 0f, -3.94f)),
+            }),
+        };
+
+        /// <summary>One long tick leads to where many short ones do, although the walls push one after the other, and past each other.</summary>
+        [Test]
+        public void Walls_FromSeveralSides_LeadWhereShortTicksDo([Values(0, 1, 2, 3, 4)] int index)
+        {
+            Vector3 fine = Close(32, out bool isCrushedInSteps);
+            Vector3 coarse = Close(1, out bool isCrushed);
+            TestContext.WriteLine($"at {coarse:F4}, in short ticks {fine:F4}");
+            Assert.IsFalse(isCrushedInSteps || isCrushed);
+            Assert.Less((coarse - fine).magnitude, 0.04f);
+
+            Vector3 Close(int steps, out bool isCaught)
+            {
+                const float Duration = 1f / 30f;
+                (Vector3 walk, var closing) = Closing[index];
+                Vector3 origin = Vector3.right * (steps == 1 ? 0f : 100f);
+                KinematicMotor motor = new(PhysicsScene, 0.4f, Height, origin + Vector3.up * (0.5f * Height + KinematicMotor.Skin));
+                CreateBox(origin + Vector3.down * 0.5f, new(60f, 1f, 60f));
+                MovingPlatform[] walls = new MovingPlatform[closing.Length];
+                isCaught = false;
+
+                for (int i = 0; i < walls.Length; i++)
+                {
+                    walls[i] = CreateMoving(origin + closing[i].Center, new(closing[i].Width, 3f, 0.2f));
+                    walls[i].transform.rotation = Quaternion.Euler(0f, closing[i].Yaw, 0f);
+                }
+
+                Physics.SyncTransforms();
+
+                for (int step = 1; step <= steps; step++)
+                {
+                    for (int i = 0; i < walls.Length; i++)
+                    {
+                        walls[i].MoveTo(origin + closing[i].Center + closing[i].Velocity * (Duration * step / steps), walls[i].transform.rotation);
+                    }
+
+                    MovingPlatform.BeginTick();
+                    ticks++;
+
+                    foreach (MovingPlatform wall in walls)
+                    {
+                        wall.Tick(ticks);
+                    }
+
+                    try
+                    {
+                        isCaught |= motor.Move(new MovementRequest { SelfVelocity = walk, TrackedIntent = walk.normalized }, Duration / steps).Crushed;
+                    }
+                    finally
+                    {
+                        MovingPlatform.EndTick();
+                    }
+
+                    for (int i = 0; i < walls.Length; i++)
+                    {
+                        walls[i].transform.position = origin + closing[i].Center + closing[i].Velocity * (Duration * step / steps);
+                    }
+
+                    Physics.SyncTransforms();
+                }
+
+                return motor.Position - origin;
+            }
+        }
+
+        /// <summary>Two walls close on the character from both sides, narrower at one end. It is squeezed out as far as they need.</summary>
+        [Test]
+        public void TwoWalls_SqueezeTheCharacterOut([Values(8f, 15f, 30f, 60f, 90f)] float between, [Values(-1f, 1f)] float side,
+            [Values(0.05f, 0.1f, 0.2f)] float push)
+        {
+            const float Slower = 0.05f;
+            const float Gap = 0.01f;
+            Vector3 start = new(0f, 0.5f * Height + KinematicMotor.Skin, 0f);
+            KinematicMotor motor = new(PhysicsScene, 0.4f, Height, start);
+            CreateBox(new(0f, -0.5f, 0f), new(60f, 1f, 60f));
+            MovingPlatform[] walls = new MovingPlatform[2];
+
+            for (int i = 0; i < 2; i++)
+            {
+                float turn = side * (i == 0 ? 1f : -1f);
+                Quaternion rotation = Quaternion.Euler(0f, 0.5f * turn * between, 0f);
+                Vector3 outward = rotation * (Vector3.right * turn);
+                walls[i] = CreateMoving(start + outward * (0.9f + KinematicMotor.Skin + Gap), new(1f, 3f, 20f));
+                walls[i].transform.rotation = rotation;
+                walls[i].MoveTo(walls[i].transform.position - outward * (i == 0 ? push : Slower), rotation);
+            }
+
+            Physics.SyncTransforms();
+            MovementResult result = default;
+            MovingPlatform.BeginTick();
+            ticks++;
+            walls[0].Tick(ticks);
+            walls[1].Tick(ticks);
+
+            try
+            {
+                result = motor.Move(new MovementRequest(), 0.02f);
+            }
+            finally
+            {
+                MovingPlatform.EndTick();
+            }
+
+            // Clear of both of them, right where they meet.
+            float half = 0.5f * between * Mathf.Deg2Rad;
+            Vector3 end = new(-side * 0.5f * (push - Slower) / Mathf.Cos(half), 0f, 0.5f * (push + Slower - 2f * Gap) / Mathf.Sin(half));
+            Vector3 moved = motor.Position - start;
+            TestContext.WriteLine($"at {moved:F4}, needed {end:F4}");
+            Assert.IsFalse(result.Crushed);
+            Assert.Less((moved - end).magnitude, KinematicMotor.Skin + 0.02f * end.magnitude);
+        }
     }
 }

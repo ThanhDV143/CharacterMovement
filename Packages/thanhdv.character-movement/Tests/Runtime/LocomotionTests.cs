@@ -739,5 +739,68 @@ namespace ThanhDV.CharacterMovement.Tests
 
             Assert.AreEqual(6.728f, simulation.SelfVelocity.y, 1e-3f, "no climb from the ramp");
         }
+
+        /// <summary>What one wall leaves of the walk leads back along the other one, from one side to the other in turn.</summary>
+        [Test]
+        public void Corner_IsRestedIn_WithoutShaking([Values(60f, 90f, 91f, 100f, 120f, 150f)] float corner, [Values(0f, 5f)] float aside, [Values(1f, 4f)] float speed)
+        {
+            MovementSimulation simulation = CreateGrounded();
+
+            foreach (float side in new[] { 1f, -1f })
+            {
+                Quaternion along = Quaternion.Euler(0f, side * 0.5f * corner, 0f);
+                CreateBox(new Vector3(3f, 1f, 0f) + along * new Vector3(-3f, 0f, side * 0.25f), new(6f, 2f, 0.5f), along);
+            }
+
+            MovementInput input = new() { Move = Quaternion.Euler(0f, aside, 0f) * Vector3.right, Speed = speed };
+            Run(simulation, input, 300);
+
+            for (int i = 0; i < 20; i++)
+            {
+                Vector3 before = simulation.Position;
+                simulation.Simulate(DeltaTime, input);
+                Assert.Less((simulation.Position - before).magnitude, 1e-4f, $"tick {i} at {before:F4}");
+                Assert.Less(simulation.SelfVelocity.magnitude, 0.01f);
+            }
+
+            Assert.AreEqual(3f - (0.5f + KinematicMotor.Skin) / Mathf.Sin(0.5f * corner * Mathf.Deg2Rad), simulation.Position.x, 0.01f, "in the corner");
+        }
+
+        /// <summary>The slope leads up where the walk goes, and down along the wall.</summary>
+        [Test]
+        public void WallOnASlope_IsFollowedDown_WhereTheWalkLeadsUp([Values(0.1f, 0.15f, 0.2f)] float aside)
+        {
+            Vector3 normal = new Vector3(-0.6f, 1f, 0.45f).normalized;
+            Quaternion slope = Quaternion.FromToRotation(Vector3.up, normal);
+            CreateBox(slope * Vector3.down * 0.5f, new(40f, 1f, 40f), slope);
+            CreateBox(new(1.505f, 0f, 0f), new(2f, 40f, 40f));
+            KinematicMotor motor = new(PhysicsScene, 0.5f, 2f, new(0f, (0.5f + KinematicMotor.Skin) / normal.y + 0.5f, 0f));
+            Vector3 walk = new Vector3(1f, 0f, aside) * 4f;
+
+            for (int i = 0; i < 20; i++)
+            {
+                motor.Move(new MovementRequest { SelfVelocity = walk }, DeltaTime);
+            }
+
+            Assert.AreEqual(walk.z * DeltaTime * 20f, motor.Position.z, 0.01f);
+        }
+
+        /// <summary>The fall turns into a way up the slope, in a corner of two walls or not.</summary>
+        [Test]
+        public void Landing_OnASlope_GoesOnUphill([Values(20f, 40f)] float angle, [Values] bool isAlongAWall)
+        {
+            Quaternion slope = Quaternion.Euler(0f, 0f, angle);
+            CreateBox(slope * Vector3.down * 0.5f, new(40f, 1f, 40f), slope);
+
+            if (isAlongAWall)
+            {
+                CreateBox(new(0f, 0f, 1.505f), new(40f, 40f, 2f));
+            }
+
+            KinematicMotor motor = new(PhysicsScene, 0.5f, 2f, new(0f, 0.5f + (0.5f + KinematicMotor.Skin) / Mathf.Cos(angle * Mathf.Deg2Rad) + 0.02f, 0f));
+            motor.Move(new MovementRequest { SelfVelocity = new(4f, -10f, isAlongAWall ? 1f : 0f) }, DeltaTime);
+            Assert.AreEqual(4f * DeltaTime, motor.Position.x, 0.01f);
+            Assert.Greater(motor.Position.y, 0.5f + (0.5f + KinematicMotor.Skin) / Mathf.Cos(angle * Mathf.Deg2Rad), "uphill");
+        }
     }
 }

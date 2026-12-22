@@ -1501,5 +1501,38 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.IsFalse(result.IntentBlocked);
             Assert.Greater(motor.Position.x, 0.5f);
         }
+
+        /// <summary>
+        /// Along a wall that leans over the walker, or away from it, up a step. The climb leads on as beside an upright wall, and to
+        /// the side only as far as the wall takes it for the height that is gained.
+        /// </summary>
+        [Test]
+        public void StepBesideALeaningWall_IsClimbed(
+            [Values(-29f, -10f, -5f, -1f, -0.1f, 0f, 0.1f, 0.5f, 1f, 2f, 5f, 10f, 20f, 29f)] float lean, [Values(5f, 30f, 60f, 75f)] float into, [Values(1f, 5f)] float speed, [Values(1f, -1f)] float side)
+        {
+            const float Wide = 0.4f;
+            const float High = 1.8f;
+            CreateFloor();
+            CreateBox(new(6f, 0.1f, 0f), new(10f, 0.2f, 40f));
+            float slant = Mathf.Tan(lean * Mathf.Deg2Rad);
+            Quaternion rotation = Quaternion.Euler(-lean * side, 0f, 0f);
+            CreateBox(new Vector3(0f, 0f, side * (0.45f + High * Mathf.Max(0f, slant))) + rotation * new Vector3(0f, 0f, side * 0.5f), new(40f, 8f, 1f), rotation);
+            KinematicMotor motor = new(PhysicsScene, Wide, High, new(0f, High * 0.5f + KinematicMotor.Skin, 0f));
+            Vector3 walk = Quaternion.Euler(0f, -into * side, 0f) * Vector3.right * speed;
+            int ticks = Mathf.CeilToInt(3f / (walk.x * DeltaTime));
+
+            for (int i = 0; i < ticks; i++)
+            {
+                Vector3 before = motor.Position;
+                motor.Move(new MovementRequest { SelfVelocity = walk, TrackedIntent = walk.normalized }, DeltaTime);
+                Vector3 moved = motor.Position - before;
+                Assert.LessOrEqual(-moved.z * side, Mathf.Max(0f, moved.y * slant) + KinematicMotor.Skin, $"tick {i} at {before:F4}");
+            }
+
+            Assert.AreEqual(High * 0.5f + 0.2f + KinematicMotor.Skin, motor.Position.y, Tolerance);
+
+            // A wall that leans over the walker holds it up on the way up the step, for some ticks.
+            Assert.Greater(motor.Position.x, lean > 0f ? 2.5f : 2.9f);
+        }
     }
 }

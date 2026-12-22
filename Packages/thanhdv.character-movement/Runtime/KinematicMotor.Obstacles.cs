@@ -10,6 +10,11 @@ namespace ThanhDV.CharacterMovement
         private const float MinSlant = 0.1f;
         private const int MaxGiveWayIterations = 4;
         private const int MaxGiveWayRounds = 3;
+        private const int GiveWayPieces = 8;
+        private const int MaxReleaseSteps = 8;
+
+        /// <summary>Between walls that are closer to parallel than about 6°, rounding decides where the way out ends.</summary>
+        private const float MaxGainShare = 0.99f;
 
         private readonly List<MovingPlatform> comingBy = new();
         private FrameFilter frameFilter;
@@ -112,14 +117,14 @@ namespace ThanhDV.CharacterMovement
         {
             MovingPlatform platform = comingBy[0];
 
-            if (HasCarry(request) || comingBy.Count > 1 || !platform.GoesStraight)
-            {
-                return TryMoveInTurn(request, deltaTime, 0f);
-            }
-
             Vector3 start = Position;
             Vector3 normal = Up;
             bool stood = KeepsGround && FindGround(out _, out normal) && !IsLeavingGround(request.SelfVelocity, normal);
+
+            if (HasCarry(request) || comingBy.Count > 1 || !platform.GoesStraight)
+            {
+                return TryGiveWayWhileMoving(request, start, stood, deltaTime, 0f) || TryMoveInTurn(request, deltaTime, 0f);
+            }
 
             // Only the platform moves then, so there is nothing to miss. Gravity goes on while the character stands.
             if ((stood ? RemoveDownward(request.SelfVelocity) : request.SelfVelocity).magnitude * deltaTime <= MinMove)
@@ -332,8 +337,116 @@ namespace ThanhDV.CharacterMovement
             Vector3 carried = Position;
             bool stands = KeepsGround && FindGround(out _, out groundNormal) && !IsLeavingGround(resolvedVelocity, groundNormal);
 
+            bool isCaught = !TryGiveWayToAll(start, carried, carry, stands, deltaTime, since) || !isFree;
+
+            if (isCaught && since > 0f && TryGiveWayWhileMoving(request, start, stands, deltaTime, since))
+            {
+                return true;
+            }
+
+            SetFrameFilter(FrameFilter.None);
+
+            // Where it was pushed, it need not walk any more.
+            Vector3 pushed = Position - carried;
+            Vector3 selfMove = request.SelfVelocity * deltaTime;
+            Vector3 covered = pushed.normalized * Mathf.Clamp(Vector3.Dot(selfMove, pushed.normalized), 0f, pushed.magnitude);
+            Depenetrate(Vector3.ProjectOnPlane(selfMove - covered, Up));
+
+            // Together with what the world has cut off from the carry: walking the other way, it might not have come that far.
+            MoveSubstep(resolvedVelocity, start + Sum(carry) - carried - covered, deltaTime);
+            return !isCaught;
+        }
+
+        /// <summary>
+        /// All at the same time: what comes by pushes the character while the platform carries it and it walks. Changes nothing when
+        /// it returns false, because there is no way out like that, or it does not walk.
+        /// </summary>
+        private bool TryGiveWayWhileMoving(in MovementRequest request, Vector3 start, bool stands, float deltaTime, float since)
+        {
+            if (request.SelfVelocity.magnitude * deltaTime <= MinMove)
+            {
+                return false;
+            }
+
+            Course before = SaveCourse();
+            StartAgain(start, request);
+            contactCount = before.ContactCount;
+            SetFrameFilter(FrameFilter.Moving);
+            bool isFree = TryMoveAlong(request, deltaTime) && TryGiveWayToAll(start, Position, null, stands, deltaTime, since);
+
+            for (int i = 0; isFree && i < comingBy.Count; i++)
+            {
+                StopWhereItComes(comingBy[i], deltaTime, since);
+            }
+
+            SetFrameFilter(FrameFilter.None);
+
+            if (!isFree)
+            {
+                ReturnTo(before);
+            }
+
+            return isFree;
+        }
+
+        /// <summary>What a move may change, to take back one that leads nowhere.</summary>
+        private struct Course
+        {
+            public Vector3 Position, ResolvedVelocity, SideVelocity, FullVelocity, Snapped, Settled, Recovered;
+            public bool IntentBlocked, HasLostPlace;
+            public int ContactCount;
+        }
+
+        private Course SaveCourse()
+        {
+            return new Course
+            {
+                Position = Position,
+                ResolvedVelocity = resolvedVelocity,
+                SideVelocity = sideVelocity,
+                FullVelocity = fullVelocity,
+                Snapped = snapped,
+                Settled = settled,
+                Recovered = recovered,
+                IntentBlocked = intentBlocked,
+                HasLostPlace = HasLostPlace,
+                ContactCount = contactCount,
+            };
+        }
+
+        private void ReturnTo(in Course course)
+        {
+            (Position, resolvedVelocity, sideVelocity, fullVelocity) = (course.Position, course.ResolvedVelocity, course.SideVelocity, course.FullVelocity);
+            (snapped, settled, recovered) = (course.Snapped, course.Settled, course.Recovered);
+            (intentBlocked, HasLostPlace, contactCount) = (course.IntentBlocked, course.HasLostPlace, course.ContactCount);
+            ForgetPlace();
+        }
+
+        /// <summary>The character still walks into the platform when that has arrived.</summary>
+        private void StopWhereItComes(MovingPlatform platform, float deltaTime, float since)
+        {
+            SetFrameFilter(FrameFilter.AllButOne, platform);
+            Vector3 platformVelocity = (Position - platform.FromEnd(Position, since)) / deltaTime;
+            Vector3 way = resolvedVelocity - platformVelocity;
+
+            if (FindContact(Position, way.normalized, ContactMargin, out Contact contact) && !IsWalkable(contact.Normal))
+            {
+                AddContact(contact);
+                StopAtPlatform(contact.Normal, platformVelocity, deltaTime);
+            }
+        }
+
+        /// <param name="carried">Where the character would be if nothing came by.</param>
+        /// <param name="carry">The way there, unless it is a straight one.</param>
+        private bool TryGiveWayToAll(Vector3 start, Vector3 carried, Vector3[] carry, bool stands, float deltaTime, float since)
+        {
             bool hasGivenWay = false;
             Vector3 before = Vector3.positiveInfinity;
+
+            if (comingBy.Count > 1 && TryGiveWayTogether(start, carried, stands, deltaTime, since))
+            {
+                return true;
+            }
 
             // Again when two of them push at once, because the first one did not know yet where the second one leads.
             for (int i = 0; i < MaxGiveWayRounds && (!hasGivenWay || (Position - before).magnitude > ContactMargin); i++)
@@ -352,17 +465,146 @@ namespace ThanhDV.CharacterMovement
                 }
             }
 
+            return hasGivenWay;
+        }
+
+        /// <summary>
+        /// Several of them push at once, each when it gets there. False when the character is not clear of all of them at the end.
+        /// </summary>
+        private bool TryGiveWayTogether(Vector3 start, Vector3 carried, bool stands, float deltaTime, float since)
+        {
+            Course course = SaveCourse();
+            Vector3 from = start;
+            Vector3 pushed = Vector3.zero;
+            float passed = since;
+            bool isMet = false;
+
+            for (int i = 1; i <= GiveWayPieces; i++)
+            {
+                Vector3 way = Vector3.Lerp(start, carried, (float)i / GiveWayPieces);
+                float next = Mathf.Lerp(since, 1f, (float)i / GiveWayPieces);
+                Vector3 last = Vector3.zero;
+
+                for (int round = 1; round < MaxGiveWayRounds * MaxGiveWayRounds; round++)
+                {
+                    Vector3 before = pushed;
+
+                    foreach (MovingPlatform platform in comingBy)
+                    {
+                        SetFrameFilter(FrameFilter.AllButOne, platform);
+                        Vector3 place = platform.ToEnd(from, passed);
+                        isMet |= SlideAlongPlatform(ref place, platform.ToEnd(way + pushed, next), stands);
+                        pushed = platform.FromEnd(place, next) - way;
+                    }
+
+                    Vector3 gain = pushed - before;
+                    float length = gain.magnitude;
+
+                    if (length <= MinMove)
+                    {
+                        break;
+                    }
+
+                    // Between two of them each round leads the same way by the same share of the one before, so the end of it is
+                    // known, unless one of them ends before that.
+                    if (round % MaxGiveWayRounds == 0
+                        && length < MaxGainShare * last.magnitude
+                        && Vector3.Dot(gain, last) > MaxGainShare * length * last.magnitude)
+                    {
+                        pushed += FindRelease(way + pushed, gain * (length / (last.magnitude - length)), next);
+                    }
+
+                    last = gain;
+                }
+
+                from = way + pushed;
+                passed = next;
+            }
+
+            Position = carried;
+            SetFrameFilter(FrameFilter.Moving);
+            MoveSubstep(Vector3.zero, pushed, deltaTime);
             SetFrameFilter(FrameFilter.None);
 
-            // Where it was pushed, it need not walk any more.
-            Vector3 pushed = Position - carried;
-            Vector3 selfMove = request.SelfVelocity * deltaTime;
-            Vector3 covered = pushed.normalized * Mathf.Clamp(Vector3.Dot(selfMove, pushed.normalized), 0f, pushed.magnitude);
-            Depenetrate(Vector3.ProjectOnPlane(selfMove - covered, Up));
+            if (IsFree(Position, 0f))
+            {
+                HasLostPlace |= isMet;
+                return true;
+            }
 
-            // Together with what the world has cut off from the carry: walking the other way, it might not have come that far.
-            MoveSubstep(resolvedVelocity, start + Sum(carry) - carried - covered, deltaTime);
-            return isFree && hasGivenWay;
+            ReturnTo(course);
+            return false;
+        }
+
+        /// <summary>How far along the rest of the way the character is first clear of all of them. Nothing when it is not anywhere.</summary>
+        private Vector3 FindRelease(Vector3 place, Vector3 rest, float share)
+        {
+            Vector3 direction = rest.normalized;
+            float length = Mathf.Min(rest.magnitude, MaxReleaseSteps * Radius);
+
+            // No farther than to another one that is in the way there. Those that squeeze it out are touched already.
+            foreach (MovingPlatform platform in comingBy)
+            {
+                SetFrameFilter(FrameFilter.AllButOne, platform);
+                Vector3 from = platform.ToEnd(place, share);
+                Vector3 way = platform.ToEnd(place + direction * length, share) - from;
+
+                Vector3 along = way.normalized;
+                int hitCount = Cast(from, along, length + Skin);
+
+                for (int i = 0; i < hitCount; i++)
+                {
+                    if (TryGetContact(hits[i], from, along, length + Skin, out Contact contact)
+                        && (contact.Distance > ContactMargin || Vector3.Dot(along, contact.Normal) < -MinSlant))
+                    {
+                        length = Mathf.Min(length, contact.Distance);
+                    }
+                }
+            }
+
+            if (length <= MinMove)
+            {
+                return Vector3.zero;
+            }
+
+            rest = direction * length;
+            int count = Mathf.CeilToInt(length / Radius);
+
+            for (int i = 1; i <= count; i++)
+            {
+                if (!IsClearOfAll(place + rest * ((float)i / count), share))
+                {
+                    continue;
+                }
+
+                float caught = (i - 1f) / count;
+                float free = (float)i / count;
+
+                while (length * (free - caught) > Skin)
+                {
+                    float middle = 0.5f * (caught + free);
+                    (caught, free) = IsClearOfAll(place + rest * middle, share) ? (caught, middle) : (middle, free);
+                }
+
+                return rest * free;
+            }
+
+            return Vector3.zero;
+        }
+
+        private bool IsClearOfAll(Vector3 place, float share)
+        {
+            foreach (MovingPlatform platform in comingBy)
+            {
+                SetFrameFilter(FrameFilter.AllButOne, platform);
+
+                if (!IsFree(platform.ToEnd(place, share), Skin - ContactMargin))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -459,7 +701,8 @@ namespace ThanhDV.CharacterMovement
                     return isMet;
                 }
 
-                if (!FindContact(place, way / length, length, out Contact contact))
+                // Farther than usual, as a short way at a low angle would end in the skin of what it does not touch yet.
+                if (!FindContact(place, way / length, length, out Contact contact, 10f * Skin))
                 {
                     place = to;
                     return isMet;

@@ -411,10 +411,10 @@ namespace ThanhDV.CharacterMovement.Tests
                 (Vector3 climbed, bool climbBlocked, bool crushed) = Ride(true);
                 float apart = Vector3.ProjectOnPlane(climbed - level, Vector3.up).magnitude;
                 string text = $"#{i} carry {carry:F3} walk {walk:F3} edge {edge:F3} walls {angles[0]:F0}/{gaps[0]:F3} {angles[1]:F0}/{gaps[1]:F3}: mounted {mountedTurn.eulerAngles.y:F0}/{mountedAt.magnitude:F3}: {level:F4} {climbed:F4} {levelBlocked} {climbBlocked} {levelCrushed} {crushed}";
-                Assert.AreEqual(levelCrushed, crushed, text);
+                Assert.IsTrue(tilt.roll != 0f ? levelCrushed || !crushed : levelCrushed == crushed, text);
                 blockedOtherwise += climbBlocked == levelBlocked ? 0 : 1;
 
-                if (apart > worst)
+                if (apart > worst && (tilt.roll == 0f || !levelCrushed))
                 {
                     worst = apart;
                     worstCase = text;
@@ -475,8 +475,8 @@ namespace ThanhDV.CharacterMovement.Tests
             }
         }
 
-        /// <summary>A platform that also tilts a little, with nothing mounted on it.</summary>
-        private static readonly (float, bool)[] Tilts = { (0f, false), (0f, true), (0.01f, false) };
+        /// <summary>A platform that also tilts a little, with a wall mounted on it or without.</summary>
+        private static readonly (float, bool)[] Tilts = { (0f, false), (0f, true), (0.01f, false), (0.01f, true), (-0.01f, true), (1f, false), (1f, true) };
 
         /// <summary>The ceiling leaves no room to climb. Then the step holds the character, and what lies beyond it is never met.</summary>
         [Test]

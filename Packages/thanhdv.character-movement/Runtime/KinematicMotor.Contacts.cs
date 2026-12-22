@@ -35,7 +35,7 @@ namespace ThanhDV.CharacterMovement
             contactCount = placedContacts = 0;
         }
 
-        private void PlaceContacts()
+        internal void PlaceContacts()
         {
             for (; placedContacts < contactCount; placedContacts++)
             {
@@ -57,7 +57,7 @@ namespace ThanhDV.CharacterMovement
                 {
                     AddContact(contact.Collider, contact.Normal, contact.Point, contact.HasPoint);
                 }
-                else if (IsStillAt(contact, out Contact found))
+                else if (IsStillAt(contact, contactPlaces[i], out Contact found))
                 {
                     AddContact(found);
                 }
@@ -66,10 +66,13 @@ namespace ThanhDV.CharacterMovement
             placedContacts = contactCount;
         }
 
-        /// <summary>Not just whether the collider is near: the same one may be the floor. Nor does anything else there count, it did not stop the character.</summary>
-        private bool IsStillAt(in MovementContact contact, out Contact found)
+        /// <summary>
+        /// Not just whether the collider is near: the same one may be the floor. Nor does anything else there count, as it did not stop
+        /// the character, unless the same face goes on in it.
+        /// </summary>
+        private bool IsStillAt(in MovementContact contact, Vector3 place, out Contact found)
         {
-            if (!FindContactWith(contact.Collider, Position, -contact.Normal, out found, out float distance))
+            if (!FindContactWith(contact, place, Position, out found, out float distance))
             {
                 return false;
             }
@@ -85,7 +88,7 @@ namespace ThanhDV.CharacterMovement
             float needed = ((ContactReach - distance) * Dot(found.Normal, contact.Normal) + ContactMargin) / away.magnitude;
             Vector3 aside = away.normalized * Mathf.Min(needed, MaxAside);
 
-            return FindContactWith(contact.Collider, Position + aside, -contact.Normal, out found, out _)
+            return FindContactWith(contact, place, Position + aside, out found, out _)
                 && IsSameSide(found.Normal, contact.Normal)
                 && (IsInReach(found.Point) || GoesOnInReach(contact.Normal, aside, ref found));
         }
@@ -121,22 +124,72 @@ namespace ThanhDV.CharacterMovement
             return way.sqrMagnitude <= farthest * farthest;
         }
 
-        private bool FindContactWith(Collider collider, Vector3 position, Vector3 direction, out Contact found, out float distance)
+        /// <param name="place">Where the character has met it.</param>
+        private bool FindContactWith(in MovementContact contact, Vector3 place, Vector3 position, out Contact found, out float distance)
         {
-            int count = Cast(position, direction, ContactReach);
+            Vector3? face = contact.HasPoint ? contact.Point : null;
+            bool isFound = Look(contact, face, position, out found, out distance, out Contact other, out float distanceToOther);
+
+            // Past the end of the one that was met only its edge is left, while the face may go on in another one.
+            if (other.Collider == null || (isFound && Dot(found.Normal, contact.Normal) >= Dot(other.Normal, contact.Normal) - PlaneTolerance))
+            {
+                return isFound;
+            }
+
+            if (face == null)
+            {
+                if (!Look(contact, null, place, out Contact met, out _, out _, out _) || Dot(met.Normal, contact.Normal) < SameContact)
+                {
+                    return isFound;
+                }
+
+                Look(contact, met.Point, position, out _, out _, out other, out distanceToOther);
+            }
+
+            if (other.Collider != null)
+            {
+                found = other;
+                distance = distanceToOther;
+                return true;
+            }
+
+            return isFound;
+        }
+
+        /// <summary>What the character is at there, on the side of the contact.</summary>
+        /// <param name="face">A point on the face that was met, if it is known.</param>
+        /// <param name="other">In the way as well, turned the same way and in the plane of that face.</param>
+        private bool Look(in MovementContact contact, Vector3? face, Vector3 position, out Contact found, out float distance, out Contact other, out float distanceToOther)
+        {
+            // From a little farther off, because a cast tells nothing of a mesh that it touches from the start.
+            Vector3 direction = -contact.Normal;
+            position += contact.Normal * Skin;
+            int count = Cast(position, direction, Skin + ContactReach);
+            found = other = default;
+            distance = distanceToOther = 0f;
 
             for (int i = 0; i < count; i++)
             {
-                if (hits[i].collider == collider && TryGetContact(hits[i], position, direction, ContactReach, out found))
+                if (!TryGetContact(hits[i], position, direction, Skin + ContactReach, out Contact candidate))
                 {
-                    distance = hits[i].distance;
-                    return true;
+                    continue;
+                }
+
+                if (candidate.Collider == contact.Collider)
+                {
+                    found = candidate;
+                    distance = hits[i].distance - Skin;
+                }
+                else if (Dot(candidate.Normal, contact.Normal) >= SameContact
+                    && (face == null || Mathf.Abs(Dot(candidate.Point - face.Value, contact.Normal)) <= ContactMargin)
+                    && (other.Collider == null || hits[i].distance - Skin < distanceToOther))
+                {
+                    other = candidate;
+                    distanceToOther = hits[i].distance - Skin;
                 }
             }
 
-            found = default;
-            distance = 0f;
-            return false;
+            return found.Collider != null;
         }
 
         /// <param name="normal">As the surface really is, not as a wall that it counts as.</param>

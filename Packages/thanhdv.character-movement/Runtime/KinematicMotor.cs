@@ -45,6 +45,9 @@ namespace ThanhDV.CharacterMovement
         private const float MinTreadDepth = 0.1f;
         private const float MinMove = 1e-7f;
 
+        /// <summary>A wall may lean by up to 30 degrees, either way. Beyond that, it is a ceiling or a bank.</summary>
+        private const float MaxWallLean = 0.5f;
+
         private const float PlaneTolerance = 1e-5f;
         private const float MinStepProgress = 1e-4f;
 
@@ -215,6 +218,14 @@ namespace ThanhDV.CharacterMovement
 
             /// <summary>Everything else, and the collider that carries.</summary>
             AllButMounted,
+        }
+
+        /// <summary>The way up over a step: straight up, and next to a wall that leans over it along that from where it is met.</summary>
+        private struct WayUp
+        {
+            public Vector3 Aside;
+            public float From;
+            public float Height;
         }
 
         private struct Contact
@@ -696,9 +707,8 @@ namespace ThanhDV.CharacterMovement
 
             for (int i = 0; i <= MaxStepAttempts && FindContactWhileLeaning(place, direction, distance, toComeBefore, turnToCome, reach, out wall); i++)
             {
-                Vector3 at = GetWayPoint(place, direction * distance, wall.Distance / distance, toComeBefore, turnToCome) + LeanOver(Vector3.Lerp(toComeBefore, turnToCome, wall.Distance / distance));
-                bool isStep = onGround && IsStep(at, wall);
-                Vector3 raise = isStep ? Up * GetRaiseOver(at, wall, direction * (distance - wall.Distance)) : Vector3.zero;
+                Vector3 at = GetWayPoint(place, direction * distance, wall.Distance / distance, toComeBefore, turnToCome);
+                bool isStep = onGround && IsStep(at + LeanOver(Vector3.Lerp(toComeBefore, turnToCome, wall.Distance / distance)), wall);
                 StandUpright();
 
                 if (!isStep)
@@ -710,7 +720,7 @@ namespace ThanhDV.CharacterMovement
                 step = i == 0 ? wall : step;
                 riser = wall;
                 riserAt = at;
-                place += raise;
+                place += Up * GetRaiseOver(at, wall, direction * (distance - wall.Distance));
             }
 
             return false;
@@ -723,7 +733,7 @@ namespace ThanhDV.CharacterMovement
         /// far it lies below the curve. False when it passes. What it meets from below keeps it from climbing on: there the step
         /// stops it.
         /// </summary>
-        /// <param name="riserAt">Where it met the riser, leaning as it was then.</param>
+        /// <param name="riserAt">Where it met the riser.</param>
         private bool IsOnClimb(Vector3 place, Vector3 riserAt, Contact riser, Vector3 direction, float distance, Vector3 toComeBefore, Vector3 turnToCome, ref Contact wall)
         {
             float rest = distance - riser.Distance;
@@ -739,7 +749,7 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            if (Vector3.Dot(met.Normal, Up) < -PlaneTolerance)
+            if (Vector3.Dot(met.Normal, Up) < -PlaneTolerance && !IsLeaningWall(met, place))
             {
                 float at = met.Distance;
                 met = riser;
@@ -1131,17 +1141,30 @@ namespace ThanhDV.CharacterMovement
             }
 
             Position = reached - intoStep;
-            GetRaisedForStep(riser, out Vector3 foot, out float raise);
+            float highest = GetHeightForStep(riser, out Vector3 foot);
             Position = reached;
-            raise = FindContact(reached, Up, raise, out Contact ceiling) ? ceiling.Distance : raise;
+            WayUp wayUp = GetWayUp(riser, highest);
 
-            if (!FindContactWithSkin(reached + Up * raise, -Up, raise, Skin, out Contact landing) || landing.Distance >= raise
-                || landing.Distance <= 0f || !IsOnStep(landing, foot, out Vector3 normal))
+            bool isFound = FindLanding(wayUp, wayUp.Height, Vector3.zero, out Contact landing);
+            Vector3 landed = GetOnWayUp(wayUp, wayUp.Height - landing.Distance);
+
+            if (isFound && Vector3.Dot(landing.Normal, Up) > PlaneTolerance && IsLeaningWall(landing, landed))
+            {
+                // Down along a wall that leans away, where the climb has started within its skin.
+                float slope = Vector3.Dot(landing.Normal, Up);
+                Vector3 outward = landing.Normal - Up * slope;
+                Vector3 down = outward * (slope / outward.sqrMagnitude) - Up;
+                float length = down.magnitude * (wayUp.Height - landing.Distance);
+                isFound = FindContactWithSkin(landed, down.normalized, length, Skin, out landing) && landing.Distance < length;
+                landed += down.normalized * landing.Distance;
+            }
+
+            if (!isFound || landing.Distance <= 0f || !IsOnStep(landing, foot, out Vector3 normal))
             {
                 return false;
             }
 
-            Position = reached + Up * (raise - landing.Distance);
+            Position = landed;
             groundNormal = normal;
             groundOffset = GetGroundOffset(landing);
             return true;
@@ -1265,11 +1288,9 @@ namespace ThanhDV.CharacterMovement
                 TryLeaveMounted(step.Normal, depth, turnToCome, out depth);
             }
 
-            stepAt += LeanOver(turnToCome);
             Vector3 outward = FlattenObstruction(step.Normal);
             intoStep = -outward * Mathf.Max(0f, depth) / Mathf.Max(Vector3.Dot(step.Normal, outward), PlaneTolerance);
             stepRaise = GetRaiseOver(stepAt, step, intoStep);
-            StandUpright();
             return isClear;
         }
 
@@ -1632,6 +1653,7 @@ namespace ThanhDV.CharacterMovement
             Vector3 carryLeft = carry;
             Vector3 remaining = approach + carry * share;
             Vector3 wallAt = Position + remaining;
+            Vector3 whole = remaining;
 
             // The same without the climb that following the ground adds: that depends on what walls leave of the move.
             Vector3 withoutClimb = Vector3.ProjectOnPlane(approach, Up) + Vector3.Project(carry * share, Up);
@@ -1686,6 +1708,7 @@ namespace ThanhDV.CharacterMovement
 
                     remaining = approach + carryLeft * share;
                     withoutClimb = Vector3.ProjectOnPlane(approach, Up) + Vector3.Project(carryLeft * share, Up);
+                    whole = remaining;
                     remaining = Constrain(remaining, ref withoutClimb);
                     wallAt = Position + remaining;
                     continue;
@@ -1699,13 +1722,14 @@ namespace ThanhDV.CharacterMovement
 
                 if (TryLand(contact, remaining))
                 {
+                    standing = contact;
                     ApplyGroundContact();
                 }
                 else if (grounded && !hasGroundLeft && TryPassBelow(contact, startHeight + Mathf.Max(0f, Vector3.Dot(carry, Up)), ref remaining))
                 {
                     trail[trailCount++] = (Position, 1f - timeLeft);
                 }
-                else if (!grounded || !TryStepUp(contact, ref remaining, ref withoutClimb))
+                else if (!grounded || (!TryStepUp(contact, ref remaining, ref withoutClimb) && !TryStepOn(contact, standing, ref remaining, ref withoutClimb)))
                 {
                     AddContact(contact);
                     AddObstruction(contact.Normal);
@@ -1716,7 +1740,16 @@ namespace ThanhDV.CharacterMovement
                 }
 
                 remaining = Constrain(remaining, ref withoutClimb);
+
+                // In a corner, what one wall leaves of the move may lead back along the other one. It ends there instead. On the
+                // ground only the way over it counts: along a wall, that may lead down where the move led up.
+                if (planeCount > 1 && Vector3.Dot(remaining, grounded ? Vector3.ProjectOnPlane(whole, Up) : whole) < 0f)
+                {
+                    remaining = withoutClimb = Vector3.zero;
+                }
             }
+
+            resolvedVelocity = Vector3.Dot(resolvedVelocity, velocity) < 0f ? Vector3.zero : resolvedVelocity;
 
             // Height gained by following a slope is given back, so running over its crest does not launch the character.
             float climbed = Mathf.Max(0f, Vector3.Dot(Position, Up) - startHeight);
@@ -2974,6 +3007,16 @@ namespace ThanhDV.CharacterMovement
             return true;
         }
 
+        /// <summary>
+        /// Halfway up the edge of a step, a wall that leans over the character may push it back by more than the walk leads on along the
+        /// edge. It climbs the rest of the step at once then.
+        /// </summary>
+        private bool TryStepOn(in Contact wall, in Contact edge, ref Vector3 remaining, ref Vector3 withoutClimb)
+        {
+            return Vector3.Dot(wall.Normal, Up) < -PlaneTolerance && Vector3.Dot(edge.Normal, Up) < 1f - PlaneTolerance
+                && TryStepUp(edge, ref remaining, ref withoutClimb);
+        }
+
         private bool TryStepUp(in Contact riser, ref Vector3 remaining, ref Vector3 withoutClimb)
         {
             Vector3 forward = Vector3.ProjectOnPlane(remaining, Up);
@@ -2984,40 +3027,39 @@ namespace ThanhDV.CharacterMovement
                 return remaining.magnitude < MinStepProgress && TryStopAtStep(riser, ref remaining, ref withoutClimb);
             }
 
-            GetRaisedForStep(riser, out Vector3 foot, out float highest);
+            WayUp wayUp = GetWayUp(riser, GetHeightForStep(riser, out Vector3 foot));
             Vector3 direction = forward / forwardDistance;
-            float progress = GetWayOverStep(riser, direction, forwardDistance, highest, out float raise, out Contact wall);
+            float progress = GetWayOverStep(riser, wayUp, direction, forwardDistance, out float raise, out Contact wall);
             bool isAlongWall = progress < MinStepProgress;
 
-            if (isAlongWall)
+            if (isAlongWall && !TryTurnAlong(wall, wayUp, riser, ref forward, ref direction, ref forwardDistance, ref progress, ref raise))
             {
-                if (IsWalkable(wall.Normal))
-                {
-                    return false;
-                }
-
-                // Held by what stands beside the step, like the wall of a staircase. The step may still be climbed along it.
-                forward = Vector3.ProjectOnPlane(forward, FlattenObstruction(wall.Normal));
-                forwardDistance = forward.magnitude;
-
-                if (forwardDistance < MinStepProgress || Vector3.Dot(forward, riser.Normal) > -PlaneTolerance * forwardDistance)
-                {
-                    return false;
-                }
-
-                direction = forward / forwardDistance;
-                progress = GetWayOverStep(riser, direction, forwardDistance, highest, out raise, out _);
+                return false;
             }
 
-            Vector3 raised = Position + Up * raise;
-            float into = -Vector3.Dot(direction, riser.Normal);
 
             for (int attempt = 0; attempt < MaxStepAttempts && progress >= MinStepProgress; attempt++, progress *= 0.5f)
             {
-                Vector3 candidate = raised + direction * progress;
-
                 // With the skin: a slow move touches the edge of the step only just, far up on the side of the round bottom.
-                if (!FindContactWithSkin(candidate, -Up, raise, Skin, out Contact landing) || landing.Distance >= raise)
+                bool isLanding = FindLanding(wayUp, raise, direction * progress, out Contact landing);
+
+                if (isLanding && !isAlongWall && Vector3.Dot(landing.Normal, Up) > PlaneTolerance && IsLeaningWall(landing, GetOnWayUp(wayUp, raise - landing.Distance) + direction * progress))
+                {
+                    // Higher up, a wall that leans away was out of reach.
+                    isAlongWall = true;
+                    wall = landing;
+
+                    if (!TryTurnAlong(wall, wayUp, riser, ref forward, ref direction, ref forwardDistance, ref progress, ref raise))
+                    {
+                        return false;
+                    }
+
+                    isLanding = FindLanding(wayUp, raise, direction * progress, out landing);
+                }
+
+                float into = -Vector3.Dot(direction, riser.Normal);
+
+                if (!isLanding)
                 {
                     // Back on the floor: past a narrow step, or still in front of a wall.
                     if (progress * into <= 2f * Skin)
@@ -3040,7 +3082,7 @@ namespace ThanhDV.CharacterMovement
                     AddObstruction(wall.Normal);
                 }
 
-                Position = candidate - Up * landing.Distance;
+                Position = GetOnWayUp(wayUp, raise - landing.Distance) + direction * progress;
                 groundNormal = normal;
                 groundOffset = GetGroundOffset(landing);
                 remaining = forward - direction * progress;
@@ -3052,15 +3094,36 @@ namespace ThanhDV.CharacterMovement
             return false;
         }
 
+        /// <summary>Held by what stands beside the step, like the wall of a staircase. The step may still be climbed along it.</summary>
+        private bool TryTurnAlong(in Contact wall, in WayUp wayUp, in Contact riser, ref Vector3 forward, ref Vector3 direction, ref float distance, ref float progress, ref float raise)
+        {
+            if (IsWalkable(wall.Normal))
+            {
+                return false;
+            }
+
+            forward = Vector3.ProjectOnPlane(forward, Vector3.ProjectOnPlane(wall.Normal, Up));
+            distance = forward.magnitude;
+
+            if (distance < MinStepProgress || Vector3.Dot(forward, riser.Normal) > -PlaneTolerance * distance)
+            {
+                return false;
+            }
+
+            direction = forward / distance;
+            progress = GetWayOverStep(riser, wayUp, direction, distance, out raise, out _);
+            return true;
+        }
+
         /// <summary>
         /// How far the character gets above a step. Something low may hang right above it, like the lintel of a door:
         /// then it is raised no more than the way up the step takes, and passes below.
         /// </summary>
-        private float GetWayOverStep(in Contact riser, Vector3 direction, float distance, float highest, out float raise, out Contact wall)
+        private float GetWayOverStep(in Contact riser, in WayUp wayUp, Vector3 direction, float distance, out float raise, out Contact wall)
         {
-            raise = highest;
+            raise = wayUp.Height;
 
-            if (!FindContact(Position + Up * raise, direction, distance, out wall))
+            if (!FindContact(GetOnWayUp(wayUp, raise), direction, distance, out wall))
             {
                 return distance;
             }
@@ -3074,7 +3137,7 @@ namespace ThanhDV.CharacterMovement
                 return wall.Distance;
             }
 
-            float progress = FindContact(Position + Up * low, direction, distance, out Contact below) ? below.Distance : distance;
+            float progress = FindContact(GetOnWayUp(wayUp, low), direction, distance, out Contact below) ? below.Distance : distance;
 
             if (progress <= wall.Distance)
             {
@@ -3086,12 +3149,96 @@ namespace ThanhDV.CharacterMovement
             return progress;
         }
 
-        private void GetRaisedForStep(in Contact riser, out Vector3 foot, out float raise)
+        /// <summary>How high up a step may be from here.</summary>
+        /// <param name="foot">The floor in front of the step, which its height counts from.</param>
+        private float GetHeightForStep(in Contact riser, out Vector3 foot)
         {
             // The step counts from the floor in front of it. Running up a slope, the round bottom is still lower than that.
             foot = GetFoot(Position) + Up * (GetFloorOffset(riser) + Skin);
-            raise = stepHeight + Mathf.Max(0f, Vector3.Dot(foot - GetFoot(Position), Up));
-            raise = FindContact(Position, Up, raise, out Contact ceiling) ? ceiling.Distance : raise;
+            return stepHeight + Mathf.Max(0f, Vector3.Dot(foot - GetFoot(Position), Up));
+        }
+
+        /// <summary>How the character gets up from here, no higher than <paramref name="height"/>.</summary>
+        private WayUp GetWayUp(in Contact riser, float height)
+        {
+            WayUp wayUp = new() { From = height, Height = height };
+
+            if (!FindContact(Position, Up, height, out Contact ceiling))
+            {
+                return wayUp;
+            }
+
+            wayUp.From = wayUp.Height = ceiling.Distance;
+
+            // What is to be climbed does not lead up itself.
+            if ((ceiling.Collider == riser.Collider && Vector3.Dot(ceiling.Normal, riser.Normal) > 1f - PlaneTolerance) || !IsLeaningWall(ceiling, Position + Up * ceiling.Distance))
+            {
+                return wayUp;
+            }
+
+            float slope = Vector3.Dot(ceiling.Normal, Up);
+            Vector3 outward = ceiling.Normal - Up * slope;
+            wayUp.Aside = outward * (-slope / outward.sqrMagnitude);
+            Vector3 way = (Up + wayUp.Aside) * (height - wayUp.From);
+            float length = way.magnitude;
+            wayUp.Height = length > MinMove && FindContact(Position + Up * wayUp.From, way / length, length, out Contact stop)
+                ? wayUp.From + (height - wayUp.From) * stop.Distance / length : height;
+            return wayUp;
+        }
+
+        private Vector3 GetOnWayUp(in WayUp wayUp, float height)
+        {
+            return Position + Up * height + wayUp.Aside * Mathf.Max(0f, height - wayUp.From);
+        }
+
+        /// <summary>
+        /// What the character comes down on, back the way it got up, after it has gone some way at that height.
+        /// Its distance is told as a height. False when it gets all the way down.
+        /// </summary>
+        private bool FindLanding(in WayUp wayUp, float raise, Vector3 forward, out Contact landing)
+        {
+            float leaning = wayUp.Aside == Vector3.zero ? 0f : Mathf.Max(0f, raise - wayUp.From);
+
+            if (leaning > MinMove)
+            {
+                Vector3 way = Up + wayUp.Aside;
+                float length = way.magnitude;
+
+                if (FindContactWithSkin(GetOnWayUp(wayUp, raise) + forward, -way / length, leaning * length, Skin, out landing) && landing.Distance < leaning * length)
+                {
+                    landing.Distance /= length;
+                    return true;
+                }
+
+                raise = wayUp.From;
+            }
+
+            bool isFound = FindContactWithSkin(GetOnWayUp(wayUp, raise) + forward, -Up, raise, Skin, out landing) && landing.Distance < raise;
+            landing.Distance += leaning;
+            return isFound;
+        }
+
+        /// <summary>Whether a face goes on above and below where the capsule meets it, and leans no more than a wall may.</summary>
+        private bool IsLeaningWall(in Contact contact, Vector3 position)
+        {
+            Vector3 normal = contact.Normal;
+            float slope = Vector3.Dot(normal, Up);
+
+            if (slope == 0f || Mathf.Abs(slope) > MaxWallLean)
+            {
+                return false;
+            }
+
+            // Where they overlap already, the point is not told.
+            Vector3 point = contact.HasPoint ? contact.Point : position + (slope > 0f ? -capOffset : capOffset) - normal * Radius;
+            Vector3 along = (Up - normal * slope).normalized * LedgeProbe;
+            return IsFaceAt(contact, point + along) && IsFaceAt(contact, point - along);
+        }
+
+        private static bool IsFaceAt(in Contact contact, Vector3 point)
+        {
+            return contact.Collider.Raycast(new Ray(point + contact.Normal * LedgeProbe, -contact.Normal), out RaycastHit hit, 2f * LedgeProbe)
+                && Vector3.Dot(hit.normal, contact.Normal) > MinFaceAgreement;
         }
 
         private bool IsOnStep(in Contact landing, Vector3 foot, out Vector3 normal)
@@ -3113,7 +3260,7 @@ namespace ThanhDV.CharacterMovement
             }
 
             Vector3 into = -Vector3.ProjectOnPlane(riser.Normal, Up).normalized;
-            GetRaisedForStep(riser, out Vector3 foot, out float highest);
+            WayUp wayUp = GetWayUp(riser, GetHeightForStep(riser, out Vector3 foot));
 
             if (into == Vector3.zero)
             {
@@ -3122,7 +3269,7 @@ namespace ThanhDV.CharacterMovement
 
             Vector3 trial = into * 3f * Skin;
 
-            if (GetWayOverStep(riser, into, 3f * Skin, highest, out float raise, out Contact wall) < 3f * Skin)
+            if (GetWayOverStep(riser, wayUp, into, 3f * Skin, out float raise, out Contact wall) < 3f * Skin)
             {
                 // Beside a wall, the step may still be climbed along it, see TryStepUp.
                 Vector3 along = IsWalkable(wall.Normal) ? Vector3.zero : Vector3.ProjectOnPlane(into, FlattenObstruction(wall.Normal)).normalized;
@@ -3135,13 +3282,13 @@ namespace ThanhDV.CharacterMovement
 
                 trial = along * (3f * Skin / share);
 
-                if (GetWayOverStep(riser, along, trial.magnitude, highest, out raise, out _) < trial.magnitude)
+                if (GetWayOverStep(riser, wayUp, along, trial.magnitude, out raise, out _) < trial.magnitude)
                 {
                     return false;
                 }
             }
 
-            if (!FindContactWithSkin(Position + Up * raise + trial, -Up, raise, Skin, out Contact landing) || landing.Distance >= raise || !IsOnStep(landing, foot, out _))
+            if (!FindLanding(wayUp, raise, trial, out Contact landing) || !IsOnStep(landing, foot, out _))
             {
                 return false;
             }

@@ -498,7 +498,7 @@ namespace ThanhDV.CharacterMovement.Tests
             {
                 Time.fixedDeltaTime = 1f / (run == 0 ? hertz : Finer * hertz);
 
-                foreach (float rate in isHeadHigh ? new[] { -90f, -60f, -30f } : new[] { -90f, -60f, -30f, 30f, 60f, 90f })
+                foreach (float rate in new[] { -90f, -60f, -30f, 30f, 60f, 90f })
                 {
                     foreach (float ahead in new[] { 0.1f, 0.13f, 0.16f })
                     {
@@ -516,18 +516,48 @@ namespace ThanhDV.CharacterMovement.Tests
             }
 
             float worst = 0f;
+            float nearest = float.PositiveInfinity;
             Assert.Greater(runs[1][0].Path.Count, 33 * Finer, "setup");
 
             for (int i = 0; i < runs[0].Count; i++)
             {
                 for (int tick = 0; (tick + 1) * Finer <= runs[1][i].Path.Count; tick++)
                 {
-                    worst = Mathf.Max(worst, (runs[0][i].Path[tick] - runs[1][i].Path[(tick + 1) * Finer - 1]).magnitude);
+                    Vector3 off = runs[0][i].Path[tick] - runs[1][i].Path[(tick + 1) * Finer - 1];
+                    worst = Mathf.Max(worst, isHeadHigh ? Mathf.Max(Mathf.Abs(off.x), Mathf.Abs(off.y)) : off.magnitude);
+
+                    Vector3 up = Quaternion.Inverse(runs[0][i].GetTurn((tick + 1f) / hertz)) * Vector3.up;
+                    nearest = Mathf.Min(nearest, runs[0][i].Path[tick].y - 1f - Radius, GetGap(runs[0][i].Path[tick], (Height - 2f * Radius) * up, new(runs[0][i].Boxes[0].Center, runs[0][i].Boxes[0].Size)));
                 }
             }
 
-            // At the wall, how much of the skin is used up differs.
+            // At the wall, how much of its skin is used up differs, and below a wall that comes down on the head, also of the floor's.
             Assert.Less(worst, KinematicMotor.Skin);
+            Assert.Greater(nearest, 0f);
+        }
+
+        /// <summary>Between a box and a capsule, from the center of its lower end to the upper one.</summary>
+        private static float GetGap(Vector3 low, Vector3 spine, Bounds box)
+        {
+            float from = 0f;
+            float to = 1f;
+
+            // Along the spine, the distance to a box first falls and then rises.
+            for (int i = 0; i < 40; i++)
+            {
+                float third = (to - from) / 3f;
+
+                if (box.SqrDistance(low + spine * (from + third)) < box.SqrDistance(low + spine * (to - third)))
+                {
+                    to -= third;
+                }
+                else
+                {
+                    from += third;
+                }
+            }
+
+            return Mathf.Sqrt(box.SqrDistance(low + spine * from)) - Radius;
         }
 
         /// <summary>It sways to and fro, by 15 degrees to either side.</summary>
