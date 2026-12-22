@@ -1,0 +1,22 @@
+{
+	"name": "ThanhDV.CharacterMovement.Tests.Game",
+	"rootNamespace": "ThanhDV.CharacterMovement.Tests.Game",
+	"references": [
+		"UnityEngine.TestRunner",
+		"UnityEditor.TestRunner",
+		"ThanhDV.CharacterMovement"
+	],
+	"includePlatforms": [],
+	"excludePlatforms": [],
+	"allowUnsafeCode": false,
+	"overrideReferences": true,
+	"precompiledReferences": [
+		"nunit.framework.dll"
+	],
+	"autoReferenced": false,
+	"defineConstraints": [
+		"UNITY_INCLUDE_TESTS"
+	],
+	"versionDefines": [],
+	"noEngineReferences": false
+}

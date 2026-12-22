@@ -15,7 +15,8 @@
         "url": "https://me.thanhdv.com/"
     },
     "dependencies": {
-        "com.unity.modules.physics": "1.0.0"
+        "com.unity.modules.physics": "1.0.0",
+        "com.unity.modules.terrainphysics": "1.0.0"
     },
     "repository": {
         "type": "git",

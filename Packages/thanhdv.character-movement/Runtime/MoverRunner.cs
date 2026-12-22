@@ -1,44 +1,19 @@
-using System.Collections.Generic;
 using UnityEngine;
 
 namespace ThanhDV.CharacterMovement
 {
     /// <summary>
-    /// Moves every character in one go. With a FixedUpdate of their own, other scripts or a physics step could run while
-    /// some have moved and others have not.
+    /// With a FixedUpdate of their own, other scripts or a physics step could run while some have moved and others have not. Late,
+    /// so that what scripts say in their FixedUpdate counts at once.
     /// </summary>
+    [DefaultExecutionOrder(500)]
     internal sealed class MoverRunner : MonoBehaviour
     {
-        private static readonly List<CharacterMover> Movers = new();
-        private static MoverRunner instance;
-
-        public static void Add(CharacterMover mover)
-        {
-            if (instance == null)
-            {
-                GameObject go = new("CharacterMover.Runner") { hideFlags = HideFlags.HideInHierarchy };
-                DontDestroyOnLoad(go);
-                instance = go.AddComponent<MoverRunner>();
-            }
-
-            Movers.Add(mover);
-        }
-
-        public static void Remove(CharacterMover mover)
-        {
-            Movers.Remove(mover);
-        }
-
         private void FixedUpdate()
         {
-            foreach (CharacterMover mover in Movers)
+            if (MovementRunner.AutoSimulate)
             {
-                mover.Tick();
-            }
-
-            foreach (CharacterMover mover in Movers)
-            {
-                mover.CommitPose();
+                MovementRunner.Step(Time.fixedDeltaTime);
             }
         }
     }

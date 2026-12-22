@@ -14,8 +14,8 @@ namespace ThanhDV.CharacterMovement
         public float MaxSlopeAngle = 50f;
 
         /// <summary>
-        /// Layers that block the character. Other characters are ordinary colliders to the motor; whether they block is up
-        /// to the game, by layer here or by pair with Physics.IgnoreCollision.
+        /// Layers that block the character. Characters on other layers pass each other. For more, see
+        /// <see cref="CharacterMover.ContactRule"/>.
         /// </summary>
         public LayerMask CollisionMask = Physics.DefaultRaycastLayers;
     }

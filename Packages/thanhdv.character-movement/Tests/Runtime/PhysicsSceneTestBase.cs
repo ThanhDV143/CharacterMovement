@@ -29,6 +29,17 @@ namespace ThanhDV.CharacterMovement.Tests
             }
         }
 
+        /// <summary>
+        /// What a game may add as wind: it pulls the velocity towards its own and never slows a character that is faster. One that
+        /// stands holds still while the speed of the wind times the response stays below GroundDeceleration.
+        /// </summary>
+        protected static Vector3 GetWindAcceleration(Vector3 velocity, Vector3 wind, float response, float deltaTime)
+        {
+            Vector3 direction = wind.normalized;
+            float missing = Mathf.Max(0f, wind.magnitude - Vector3.Dot(velocity, direction));
+            return direction * (missing * (1f - Mathf.Exp(-response * deltaTime)) / deltaTime);
+        }
+
         protected BoxCollider CreateBox(Vector3 center, Vector3 size, Quaternion? rotation = null)
         {
             GameObject go = new("Box");

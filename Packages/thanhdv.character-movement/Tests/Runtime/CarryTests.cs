@@ -263,12 +263,13 @@ namespace ThanhDV.CharacterMovement.Tests
         {
             CreateBox(new(0f, -0.5f, 0f), new(20f, 1f, 20f));
             MovementSimulation simulation = new(CreateMotor(new(0f, 1.035f, 0f)), Vector3.zero);
-            VelocityPhase phase = new(Vector3.up, 2f, GravityMode.Ignore, true);
-            simulation.BeginPhase(phase);
+            VelocityPhase phase = TestPhase.Endless(Vector3.up, 2f, GravityMode.Ignore, true);
+            int id = simulation.BeginPhase(phase);
 
             MovementResult result = simulation.Simulate(DeltaTime, carryDisplacements: new[] { Vector3.down * 0.08f, Vector3.zero });
 
-            Assert.AreSame(phase, simulation.ActivePhase);
+            Assert.AreEqual(id, simulation.ActivePhaseId);
+            Assert.AreEqual(phase, simulation.ActivePhase);
             Assert.AreEqual(2f, result.ResolvedVelocity.y, 1e-3f);
             Assert.AreEqual(1f + KinematicMotor.Skin + 0.02f, simulation.Position.y, 2e-3f);
         }

@@ -292,7 +292,8 @@
       "depth": 0,
       "source": "embedded",
       "dependencies": {
-        "com.unity.modules.physics": "1.0.0"
+        "com.unity.modules.physics": "1.0.0",
+        "com.unity.modules.terrainphysics": "1.0.0"
       }
     },
     "thanhdv.packagemanager": {

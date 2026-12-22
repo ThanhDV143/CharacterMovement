@@ -77,6 +77,206 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         [UnityTest]
+        public IEnumerator Jump_CalledShortlyBeforeLanding_Works([Values(1, 4, 5, 9)] int ticksBefore, [Values(0f, 0.1f)] float tolerance)
+        {
+            Rigidbody body = mover.GetComponent<Rigidbody>();
+            mover.JumpTolerance = tolerance;
+            yield return WaitTicks(3);
+            mover.Jump();
+            yield return WaitTicks(1);
+            Assert.IsTrue(mover.LastResult.Jumped);
+            int length = 0;
+
+            for (; !mover.IsGrounded; length++)
+            {
+                yield return WaitTicks(1);
+            }
+
+            mover.Jump();
+            yield return WaitTicks(length + 1 - ticksBefore);
+            Assert.IsFalse(mover.IsGrounded);
+            mover.Jump();
+            float highest = 0f;
+            int jumps = 0;
+
+            for (int i = 0; i < ticksBefore + length / 2 + 3; i++)
+            {
+                yield return WaitTicks(1);
+                jumps += mover.LastResult.Jumped ? 1 : 0;
+                highest = i > ticksBefore ? Mathf.Max(highest, body.position.y) : 0f;
+            }
+
+            bool isInTime = ticksBefore * Time.fixedDeltaTime <= tolerance + 1e-4f;
+            Assert.AreEqual(isInTime ? 1 : 0, jumps);
+            Assert.AreEqual(isInTime ? 1.2f : 0f, highest, 0.02f);
+        }
+
+        [UnityTest]
+        public IEnumerator Jump_CalledShortlyAfterTheGroundEnds_Works([Values(1, 4, 5, 9)] int ticksAfter, [Values(0f, 0.1f)] float tolerance)
+        {
+            Rigidbody body = mover.GetComponent<Rigidbody>();
+            mover.JumpTolerance = tolerance;
+            mover.Teleport(Origin + new Vector3(49f, 0.01f, 0f));
+            yield return WaitTicks(3);
+            mover.MoveInput = Vector3.right;
+
+            for (int i = 0; mover.IsGrounded && i < 100; i++)
+            {
+                yield return WaitTicks(1);
+            }
+
+            // The first tick that ends in the air has passed already. The call counts for the one after these.
+            yield return WaitTicks(ticksAfter - 1);
+            float from = body.position.y;
+            mover.Jump();
+            float highest = float.NegativeInfinity;
+            int jumps = 0;
+
+            for (int i = 0; i < 25; i++)
+            {
+                yield return WaitTicks(1);
+                jumps += mover.LastResult.Jumped ? 1 : 0;
+                highest = Mathf.Max(highest, body.position.y - from);
+                mover.Jump();
+            }
+
+            bool isInTime = ticksAfter * Time.fixedDeltaTime <= tolerance + 1e-4f;
+            Assert.AreEqual(isInTime ? 1 : 0, jumps, "and never twice");
+            Assert.AreEqual(isInTime ? 1.2f : 0f, Mathf.Max(0f, highest), 0.02f);
+        }
+
+        [UnityTest]
+        public IEnumerator Jump_WhenTheGroundEndsRightAfterTheFirstLanding_IsAnOrdinaryOne([Values(0f, 30f)] float slope, [Values] bool isDestroyed)
+        {
+            floor.transform.rotation = Quaternion.Euler(0f, 0f, slope);
+            mover.Teleport(Origin + Vector3.up * 1.5f);
+            mover.AddImpulse(Vector3.down * 60f);
+
+            for (int i = 0; !mover.IsGrounded && i < 10; i++)
+            {
+                yield return WaitTicks(1);
+            }
+
+            Assert.IsTrue(mover.IsGrounded);
+
+            if (isDestroyed)
+            {
+                Object.DestroyImmediate(floor);
+            }
+            else
+            {
+                floor.SetActive(false);
+            }
+
+            mover.Jump();
+            yield return WaitTicks(1);
+
+            Assert.IsTrue(mover.LastResult.Jumped);
+            Assert.AreEqual(6.728f, mover.Velocity.y, 0.01f);
+        }
+
+        /// <summary>The game may have fewer frames than there are ticks, so it calls every second tick only.</summary>
+        [UnityTest]
+        public IEnumerator Jump_WhileItCannot_IsLost([Values] bool isFrozen, [Values(1, 2)] int ticksPerFrame)
+        {
+            void Lock(bool isLocked)
+            {
+                if (isFrozen)
+                {
+                    mover.Frozen = isLocked;
+                }
+                else
+                {
+                    mover.CanJump = !isLocked;
+                }
+            }
+
+            yield return WaitTicks(3);
+
+            // Before the lock, also one that is taken back before the next tick.
+            mover.Jump();
+            Lock(true);
+            Lock(false);
+
+            for (int i = 0; i < 4; i++)
+            {
+                yield return WaitTicks(1);
+                Assert.IsFalse(mover.LastResult.Jumped, "from before");
+            }
+
+            Lock(true);
+
+            for (int i = 0; i < 10; i++)
+            {
+                if (i % ticksPerFrame == 0)
+                {
+                    mover.Jump();
+                }
+
+                yield return WaitTicks(1);
+                Assert.IsFalse(mover.LastResult.Jumped, "meanwhile");
+            }
+
+            mover.Jump();
+            Lock(false);
+            yield return WaitTicks(4);
+            Assert.IsFalse(mover.LastResult.Jumped, "from meanwhile");
+            Assert.IsTrue(mover.IsGrounded);
+
+            mover.Jump();
+            yield return WaitTicks(1);
+            Assert.IsTrue(mover.LastResult.Jumped, "afterwards");
+        }
+
+        /// <summary>One script hits it, then another one ends the freeze, both before the next tick.</summary>
+        [UnityTest]
+        public IEnumerator Frozen_LosesWhatComesMeanwhile_AlsoRightBeforeItEnds()
+        {
+            yield return WaitTicks(3);
+            mover.Frozen = true;
+            yield return WaitTicks(2);
+            mover.AddImpulse(Vector3.right * 8f);
+            mover.AddAcceleration(Vector3.right * 400f);
+            mover.Frozen = false;
+            yield return WaitTicks(1);
+            TestAssert.AreEqual(Vector3.zero, mover.Velocity, "velocity");
+            mover.AddImpulse(Vector3.right * 8f);
+            yield return WaitTicks(1);
+            Assert.Greater(mover.Velocity.x, 7f, "afterwards");
+        }
+
+        [UnityTest]
+        public IEnumerator Jump_InTheLastTicksOfADash_ComesRightAfterIt([Values(1, 4, 9)] int ticksBefore)
+        {
+            yield return WaitTicks(3);
+            mover.BeginPhase(new VelocityPhase(Vector3.right, 10f, 0.2f, 4f));
+            yield return WaitTicks(10 - ticksBefore);
+            Assert.AreNotEqual(0, mover.ActivePhaseId);
+            mover.Jump();
+
+            for (int i = 0; i < 12; i++)
+            {
+                yield return WaitTicks(1);
+                Assert.AreEqual(ticksBefore < 6 && i == ticksBefore, mover.LastResult.Jumped, $"tick {i}");
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Jump_AfterADashOffTheEdge_IsALateOne([Values(1, 4, 9)] int ticksAfter)
+        {
+            mover.Teleport(Origin + new Vector3(49.9f, 0.01f, 0f));
+            yield return WaitTicks(3);
+            Assert.IsTrue(mover.IsGrounded, "setup");
+            mover.BeginPhase(new VelocityPhase(Vector3.right, 60f, 0.02f, 4f));
+            yield return WaitTicks(1);
+            Assert.IsFalse(mover.IsGrounded, "setup");
+            yield return WaitTicks(ticksAfter - 1);
+            mover.Jump();
+            yield return WaitTicks(1);
+            Assert.AreEqual(ticksAfter < 6, mover.LastResult.Jumped);
+        }
+
+        [UnityTest]
         public IEnumerator Teleport_MovesPivot_AndStaysThere()
         {
             yield return WaitTicks(3);
@@ -120,7 +320,7 @@ namespace ThanhDV.CharacterMovement.Tests
             child.AddComponent<BoxCollider>().size = new(0.2f, 4f, 1f);
             Physics.SyncTransforms();
 
-            mover.BeginPhase(new VelocityPhase(Vector3.right, 25f, GravityMode.Ignore, false));
+            mover.BeginPhase(TestPhase.Endless(Vector3.right, 25f, GravityMode.Ignore, false));
             yield return WaitTicks(1);
 
             Assert.AreEqual(25f, mover.Velocity.x, 1e-3f);
@@ -137,6 +337,23 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.IsFalse(mover.IsGrounded);
             Assert.IsNull(mover.LastResult.Support);
             Assert.AreEqual(Vector3.zero, mover.LastResult.ActualDisplacement);
+        }
+
+        [UnityTest]
+        public IEnumerator Disabling_EndsThePhaseOnce()
+        {
+            mover.TryBeginPhase(new VelocityPhase(Vector3.right, 18f, 1f, float.PositiveInfinity), 0, out int id);
+            yield return WaitTicks(3);
+            Assert.AreEqual(id, mover.ActivePhaseId);
+            mover.AddImpulse(Vector3.right * 5f);
+            mover.enabled = false;
+            Assert.AreEqual(0, mover.ActivePhaseId);
+            Assert.AreEqual(Vector3.zero, mover.Velocity);
+            mover.enabled = true;
+            yield return WaitTicks(2);
+            Assert.AreEqual(id, mover.LastPhaseEnd.Id);
+            Assert.AreEqual(PhaseEndReason.Disabled, mover.LastPhaseEnd.Reason);
+            Assert.AreEqual(0f, mover.Velocity.x, 1e-4f);
         }
 
         [UnityTest]
@@ -210,8 +427,8 @@ namespace ThanhDV.CharacterMovement.Tests
             Rigidbody left = mover.GetComponent<Rigidbody>();
             Rigidbody right = peer.GetComponent<Rigidbody>();
             yield return WaitTicks(3);
-            mover.BeginPhase(new VelocityPhase(Vector3.right, speed, GravityMode.Ignore, false));
-            peer.BeginPhase(new VelocityPhase(Vector3.left, speed, GravityMode.Ignore, false));
+            mover.BeginPhase(TestPhase.Endless(Vector3.right, speed, GravityMode.Ignore, false));
+            peer.BeginPhase(TestPhase.Endless(Vector3.left, speed, GravityMode.Ignore, false));
 
             for (int i = 0; i < 30; i++)
             {
@@ -264,7 +481,7 @@ namespace ThanhDV.CharacterMovement.Tests
             SceneManager.MoveGameObjectToScene(go, scene);
             CharacterMover local = go.AddComponent<CharacterMover>();
             LocalPhysicsStep step = go.AddComponent<LocalPhysicsStep>();
-            local.BeginPhase(new VelocityPhase(Vector3.right, 10f, GravityMode.Ignore, false));
+            local.BeginPhase(TestPhase.Endless(Vector3.right, 10f, GravityMode.Ignore, false));
             yield return WaitTicks(2);
 
             for (int i = 0; i < 5; i++)

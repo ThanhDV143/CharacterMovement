@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ThanhDV.CharacterMovement
@@ -5,29 +7,208 @@ namespace ThanhDV.CharacterMovement
     /// <summary>
     /// Runs the simulation on a GameObject, once per fixed tick. The rigidbody interpolates between ticks, so put
     /// visuals and facing on a child object: writing to this transform breaks the interpolation.
+    /// <para>Below a parent that is scaled more along one axis than along another, the collider changes its shape when the object
+    /// turns to another <see cref="Up"/>. That is not supported.</para>
     /// <para>Usable from Awake on, so not on an inactive prefab instance. Takes over the rigidbody and does not restore it.</para>
     /// </summary>
     [RequireComponent(typeof(Rigidbody), typeof(CapsuleCollider))]
     public sealed class CharacterMover : MonoBehaviour
     {
+        private const float MinShift = 1e-5f;
+        private const float MaxMissedShift = 2e-4f;
+        private const float MaxMissedCarry = 1e-3f;
+        private const float TimeTolerance = 1e-4f;
+
+        /// <summary>Cosine. Who steers farther away from where it wanted to go may turn back.</summary>
+        private const float SameInput = 0.9f;
+
         [SerializeField] private KinematicMotorSettings motorSettings = new();
         [SerializeField] private LocomotionSettings locomotionSettings = new();
         [SerializeField] private Vector3 gravity = new(0f, -20f, 0f);
 
         private Rigidbody body;
+        private CapsuleCollider capsule;
+
+        // The capsule as it was created. Where its center is after a change of height depends on nothing but that height.
+        private float firstHeight;
+        private Vector3 firstCenter;
+        private Vector3 firstCenterInBody;
+        private Vector3 spineInBody;
+        private float scaleAlong;
+        private Vector3 centerInBody;
         private Vector3 centerOffset;
-        private Vector3 tickStart;
+        private Quaternion rotation;
+        private bool hasTurned;
+        private KinematicMotor motor;
         private MovementSimulation simulation;
-        private bool jumpRequested;
+        private float jumpTimeLeft;
+        private float airTime;
+        private bool isFrozen;
+        private bool isDriven;
+        private Vector3 drivenPosition;
+        private Vector3 drivenVelocity;
+        private bool canJump = true;
+        private Collider contactSupport;
+        private Vector3 contactNormal;
+        private Vector3 lastStep;
+        private Vector3 progress;
+        private Vector3 inputOfLastStep;
+        private static int count;
+
+        private GameObject ownObject;
+        private int seenIn;
+        private bool isSolid;
+        private int layer;
+        private static int look;
 
         /// <summary>World-space move direction. Kept until changed.</summary>
         public Vector3 MoveInput { get; set; }
-        public bool SprintInput { get; set; }
 
-        public Vector3 Velocity => simulation.SelfVelocity;
-        public bool IsGrounded => simulation.IsGrounded;
+        /// <inheritdoc cref="MovementInput.Speed"/>
+        [field: SerializeField] public float MoveSpeed { get; set; } = 4f;
+
+        /// <summary>
+        /// In seconds. A call of <see cref="Jump"/> that comes earlier than the ground by no more than this, or later than its end,
+        /// still works. Zero switches that off.
+        /// </summary>
+        [field: SerializeField, Min(0f)] public float JumpTolerance { get; set; } = 0.1f;
+
+        /// <summary>
+        /// Kept until changed. While false, calls of <see cref="Jump"/> are lost, and so is one from before that has not worked yet.
+        /// </summary>
+        public bool CanJump
+        {
+            get => canJump;
+            set
+            {
+                canJump = value;
+                jumpTimeLeft = value ? jumpTimeLeft : 0f;
+            }
+        }
+
+        /// <summary>
+        /// Kept until changed. While true, the character stays where it is, also in the air: it neither walks nor falls nor jumps,
+        /// and impulses, accelerations and calls of <see cref="Jump"/> and <see cref="MovePhase"/> are lost. Its platform and other
+        /// characters still move it, and the time of its phase goes on. Afterwards it is at rest.
+        /// </summary>
+        public bool Frozen
+        {
+            get => isFrozen;
+            set
+            {
+                isFrozen = value;
+                jumpTimeLeft = value ? 0f : jumpTimeLeft;
+            }
+        }
+
+        /// <summary>
+        /// Kept until changed. While true, its place comes from elsewhere, as from another computer or a replay: it goes where
+        /// <see cref="MoveTo"/> puts it and stays there until the next call. It neither walks nor falls nor jumps, makes no queries,
+        /// and nobody moves it or stands on it. Who it meets gives way to it as to a wall that moves, unless one of the two passes the
+        /// other, see <see cref="ContactRule"/>. Impulses, accelerations, jumps and phases are lost meanwhile. A change drops all
+        /// motion. Set it before the first tick of a character whose place comes from elsewhere.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">Within a tick, see <see cref="MovementRunner"/>.</exception>
+        public bool IsDriven
+        {
+            get => isDriven;
+            set
+            {
+                MovementRunner.ThrowIfBusy();
+
+                if (value != isDriven)
+                {
+                    isDriven = value;
+
+                    // Before Awake there is nothing to drop yet.
+                    if (motor != null)
+                    {
+                        Teleport(Position);
+                    }
+                }
+            }
+        }
+
+        /// <inheritdoc cref="MovementSimulation.Gravity"/>
+        public Vector3 Gravity
+        {
+            get => simulation.Gravity;
+            set => simulation.Gravity = value;
+        }
+
+        /// <summary>
+        /// Where the head shall point, in world space. Kept until changed. The object turns there at the start of the next tick, at
+        /// once, or stays as it is and tries again in every tick while there is no room, see <see cref="LastTurn"/>. Turn it little
+        /// by little for a smooth look. What is no direction is ignored.
+        /// </summary>
+        public Vector3 DesiredUp { get; set; }
+
+        /// <inheritdoc cref="MovementSimulation.Up"/>
+        public Vector3 Up => simulation.Up;
+
+        /// <summary>What became of <see cref="DesiredUp"/> in the last tick.</summary>
+        public TurnResult LastTurn { get; private set; }
+
+        public Vector3 Velocity => isDriven ? drivenVelocity : simulation.SelfVelocity;
+        public bool IsGrounded => !isDriven && simulation.IsGrounded;
+
+        /// <summary>Where the object's pivot is at the end of the last tick. It is drawn a little behind that.</summary>
+        public Vector3 Position => simulation.Position - centerOffset;
+
+        /// <summary>The same for how the object is turned. It only follows <see cref="Up"/>.</summary>
+        public Quaternion Rotation => rotation;
+
+        /// <summary>The layers it collides with: what a game's own look around should take for solid too.</summary>
+        public LayerMask CollisionMask => motorSettings.CollisionMask;
+
+        /// <inheritdoc cref="MovementSimulation.Support"/>
+        public Collider Support => isDriven ? null : simulation.Support;
+
+        /// <inheritdoc cref="MovementSimulation.ActivePhaseId"/>
+        public int ActivePhaseId => simulation.ActivePhaseId;
+
+        /// <inheritdoc cref="MovementSimulation.ActivePhase"/>
         public VelocityPhase ActivePhase => simulation.ActivePhase;
+
+        /// <inheritdoc cref="MovementSimulation.LastPhaseEnd"/>
+        public PhaseEnd LastPhaseEnd => simulation.LastPhaseEnd;
+
         public MovementResult LastResult { get; private set; }
+
+        /// <inheritdoc cref="MovementSimulation.Contacts"/>
+        public ReadOnlySpan<MovementContact> Contacts => simulation.Contacts;
+
+        /// <summary>
+        /// Velocity of the platform that the character stood on when the last tick began, where it stood. Not part of
+        /// <see cref="Velocity"/>: to keep it in a jump, add it as an impulse after the tick in which <see cref="MovementResult.Jumped"/> is set.
+        /// Zero once it has left the platform, so also in a jump that comes late, see <see cref="JumpTolerance"/>.
+        /// </summary>
+        public Vector3 PlatformVelocity { get; private set; }
+
+        /// <summary>How fast that platform turned around up, in degrees per second. For visuals that shall turn along.</summary>
+        public float PlatformTurnSpeed { get; private set; }
+
+        /// <summary>
+        /// What this character does to another one in its way. Asked once per tick for everyone it meets, and before that once for
+        /// everyone close by when one of them is to turn to another <see cref="Up"/>, and when it is to grow, see
+        /// <see cref="TrySetHeight"/>. The other one is asked as well: they pass each
+        /// other as soon as one of them says so, and one that blocks can still be pushed. Without an answer it blocks. It passes
+        /// whoever is not in its collision mask, where
+        /// <see cref="Physics.IgnoreCollision(Collider, Collider)"/> is set for the two capsules, and where one of these is disabled
+        /// or a trigger.
+        /// <para>Only to answer, not to deal damage or the like: in the end others may keep the two from touching. One that is
+        /// teleported or disabled here is out of the way at once. Do not change the level here: the characters have seen it already
+        /// and may heed that from the next tick on only.</para>
+        /// </summary>
+        public Func<CharacterMover, CharacterContact> ContactRule { get; set; }
+
+        internal Rigidbody Body => body;
+        internal int CapsuleId { get; private set; }
+        internal KinematicMotor Motor => motor;
+        internal CharacterContacts.Body Contact { get; } = new();
+
+        /// <summary>In the order in which they were created.</summary>
+        internal int Number { get; private set; }
 
         private void Awake()
         {
@@ -35,7 +216,9 @@ namespace ThanhDV.CharacterMovement
             body.isKinematic = true;
             body.interpolation = RigidbodyInterpolation.Interpolate;
 
-            CapsuleCollider capsule = GetComponent<CapsuleCollider>();
+            ownObject = gameObject;
+            capsule = GetComponent<CapsuleCollider>();
+            CapsuleId = capsule.GetInstanceID();
 
             if (capsule.direction != 1)
             {
@@ -45,82 +228,651 @@ namespace ThanhDV.CharacterMovement
             Vector3 scale = transform.lossyScale;
             float radius = capsule.radius * Mathf.Max(Mathf.Abs(scale.x), Mathf.Abs(scale.z));
             float height = Mathf.Max(capsule.height * Mathf.Abs(scale.y), 2f * radius);
-            centerOffset = transform.TransformVector(capsule.center);
+            Number = count++;
+            scaleAlong = scale.y;
+            firstHeight = height;
+            firstCenter = capsule.center;
+            firstCenterInBody = centerInBody = Quaternion.Inverse(transform.rotation) * transform.TransformVector(capsule.center);
+            spineInBody = Quaternion.Inverse(transform.rotation) * transform.TransformVector(Vector3.up);
 
-            KinematicMotor motor = new(gameObject.scene.GetPhysicsScene(), radius, height, transform.position + centerOffset, motorSettings)
+            motor = new KinematicMotor(gameObject.scene.GetPhysicsScene(), radius, height, transform.position, motorSettings)
             {
                 OwnCollider = capsule,
+                LeavesMoversAside = true,
             };
             simulation = new MovementSimulation(motor, gravity, locomotionSettings);
+            DesiredUp = motor.Up;
+        }
+
+        /// <summary>Makes the collider as high as the motor is.</summary>
+        private void FollowHeight()
+        {
+            float raise = 0.5f * (motor.Height - firstHeight) / scaleAlong;
+            capsule.height = motor.Height / Mathf.Abs(scaleAlong);
+            capsule.center = firstCenter + Vector3.up * raise;
+            centerInBody = firstCenterInBody + spineInBody * raise;
+            centerOffset = rotation * centerInBody;
         }
 
         /// <summary>While disabled, the object may have been moved and pushes keep arriving. Start clean.</summary>
         private void OnEnable()
         {
             Teleport(transform.position);
-            MoverRunner.Add(this);
+            MovementRunner.Add(this);
         }
 
         private void OnDisable()
         {
-            MoverRunner.Remove(this);
+            MovementRunner.Remove(this);
+            Contact.IsGone = true;
+            simulation.Stop(PhaseEndReason.Disabled);
         }
 
-        /// <summary>Moves, and shows the result to queries at once, so that the next character does not walk into it.</summary>
-        internal void Tick()
+        /// <summary>False as well once it has been destroyed.</summary>
+        internal bool IsThere => this != null && isActiveAndEnabled;
+        internal bool WantsToTurn => motor.IsOtherUp(DesiredUp);
+
+        /// <summary>Whom it goes through while it turns in this tick.</summary>
+        internal List<CharacterMover> PassesInTurn { get; } = new();
+
+        internal bool BeginTurn()
         {
-            MovementInput input = new() { Move = MoveInput, Sprint = SprintInput, Jump = jumpRequested };
-            jumpRequested = false;
-
-            LastResult = simulation.Simulate(Time.fixedDeltaTime, input);
-
-            tickStart = body.position;
-            body.position = simulation.Position - centerOffset;
+            LastTurn = TurnResult.Unchanged;
+            PassesInTurn.Clear();
+            return WantsToTurn;
         }
 
-        /// <summary>Hands the same move to the physics step, which needs a start and an end to interpolate.</summary>
-        internal void CommitPose()
+        internal void Turn()
         {
-            body.position = tickStart;
-            body.MovePosition(simulation.Position - centerOffset);
+            if (isDriven)
+            {
+                // About its pivot, which goes on from there.
+                Vector3 pivot = Position;
+                motor.Teleport(motor.Position, DesiredUp);
+                Align(rotation);
+                motor.Position = pivot + centerOffset;
+                hasTurned = true;
+                LastTurn = TurnResult.Turned;
+                return;
+            }
+
+            LastTurn = simulation.Turn(DesiredUp);
+
+            if (LastTurn == TurnResult.Turned)
+            {
+                Align(rotation);
+                hasTurned = true;
+            }
         }
 
-        /// <summary>Jumps in the next tick if grounded then.</summary>
+        /// <summary>The body follows the capsule, by the shortest way.</summary>
+        private void Align(Quaternion from)
+        {
+            rotation = (Spines.GetTurn(from * Vector3.up, motor.Up) * from).normalized;
+            centerOffset = rotation * centerInBody;
+        }
+
+        /// <summary>Moves as if there were no other characters.</summary>
+        internal void Tick(float deltaTime)
+        {
+            if (isDriven)
+            {
+                TickDriven(deltaTime);
+                return;
+            }
+
+            airTime = simulation.IsGrounded ? 0f : airTime + deltaTime;
+            MovementInput input = new()
+            {
+                Move = MoveInput,
+                Speed = MoveSpeed,
+                Frozen = isFrozen,
+                Jump = jumpTimeLeft > 0f,
+                JumpsLate = JumpTolerance > 0f && airTime < JumpTolerance + TimeTolerance,
+            };
+
+            MovingPlatform platform = simulation.KeepsGround ? MovingPlatform.Find(simulation.Support) : null;
+            Vector3[] carry = null;
+            Vector3 carried = Vector3.zero;
+            Vector3 turn = Vector3.zero;
+
+            if (platform != null)
+            {
+                carry = platform.GetCarry(motor.LowerCenter, out carried, out turn);
+            }
+
+            PlatformVelocity = carried / deltaTime;
+            PlatformTurnSpeed = carry == null ? 0f : platform.GetTurnAround(motor.Up) / deltaTime;
+            Vector3 start = simulation.Position;
+            MovementResult result = simulation.Simulate(deltaTime, input, carry, turn);
+            LastResult = result;
+            jumpTimeLeft = result.Jumped ? 0f : jumpTimeLeft - deltaTime;
+            airTime = result.Jumped ? float.PositiveInfinity : airTime;
+            // On the ground its walk goes up and down the slope, as its way does.
+            Vector3 selfMove = simulation.SelfVelocity * deltaTime;
+            float rise = Vector3.Dot(motor.Up, result.SupportNormal);
+            bool hasGround = IsOnGround && result.Support != null && rise > 0f;
+
+            if (hasGround)
+            {
+                selfMove -= motor.Up * (Vector3.Dot(selfMove, result.SupportNormal) / rise);
+            }
+
+            Contact.Begin(start, simulation.Position, selfMove, motor.Up, carry == null && !motor.HasLostPlace);
+
+            // Who is held back by something does not go along with the others on it.
+            bool isHeldBack = Vector3.ProjectOnPlane(motor.WayOfCarry - carried, motor.Up).magnitude > MaxMissedCarry;
+            Contact.Carrier = carry == null || isHeldBack ? null : platform.Frame;
+            Contact.WayOfCarrier = isHeldBack ? motor.WayOfCarry : carried;
+            Contact.TurnOfCarrier = Contact.Carrier == null ? Vector3.zero : turn;
+
+            if (simulation.IsPhaseDriving)
+            {
+                Vector3 ground = hasGround ? result.SupportNormal : IsOnGround ? motor.Up : Vector3.zero;
+                Contact.BeginPhase(simulation.SideVelocity * deltaTime, simulation.FullVelocity * deltaTime, simulation.PhaseIntent, ground);
+            }
+
+            contactSupport = result.Support;
+            contactNormal = result.SupportNormal;
+        }
+
+        /// <summary>Straight to where it has been put.</summary>
+        private void TickDriven(float deltaTime)
+        {
+            Vector3 start = motor.Position;
+            motor.ForgetContacts();
+            motor.Position = drivenPosition + centerOffset;
+            Vector3 way = motor.Position - start;
+            drivenVelocity = way / deltaTime;
+            PlatformVelocity = Vector3.zero;
+            PlatformTurnSpeed = 0f;
+            LastResult = new MovementResult { ActualDisplacement = way };
+            Contact.Begin(start, motor.Position, way, motor.Up, false, true);
+
+            // Nothing carries it, also where something did before.
+            Contact.Carrier = null;
+            Contact.WayOfCarrier = Contact.TurnOfCarrier = Vector3.zero;
+        }
+
+        /// <summary>And led by it, after its own move.</summary>
+        private bool IsOnGround => simulation.IsGrounded && motor.KeepsGround;
+
+        internal bool IsInSameWorld(CharacterMover other)
+        {
+            return motor.IsInSameWorld(other.motor);
+        }
+
+        private bool IsSolid => capsule.enabled && !capsule.isTrigger;
+
+        internal bool CanTouch(CharacterMover other)
+        {
+            return IsSolid && other.IsSolid && motor.Sees(other.gameObject.layer) && !Physics.GetIgnoreCollision(capsule, other.capsule);
+        }
+
+        internal bool SeesLayerOf(CharacterMover other)
+        {
+            other.Look();
+            return motor.Sees(other.layer);
+        }
+
+        /// <summary>Only a rule can change that while the characters meet, so it is not read again for each of those around.</summary>
+        private void Look()
+        {
+            if (seenIn != look)
+            {
+                seenIn = look;
+                isSolid = IsSolid;
+                layer = ownObject.layer;
+            }
+        }
+
+        /// <summary>From here on what others see of the characters is read anew.</summary>
+        internal static void LookAgain()
+        {
+            look++;
+        }
+
+        internal bool CanMeet(CharacterMover other)
+        {
+            if (Contact.IsGone || other.Contact.IsGone)
+            {
+                return false;
+            }
+
+            Look();
+            other.Look();
+            return isSolid && other.isSolid && SeesLayerOf(other) && !Physics.GetIgnoreCollision(capsule, other.capsule);
+        }
+
+        internal CharacterContact GetContactRule(CharacterMover other)
+        {
+            return CanMeet(other) ? AskRule(other) : CharacterContact.Pass;
+        }
+
+        internal bool HasContactRule => ContactRule != null;
+
+        internal CharacterContact AskRule(CharacterMover other)
+        {
+            if (ContactRule == null)
+            {
+                return CharacterContact.Block;
+            }
+
+            CharacterContact answer = ContactRule(other);
+            LookAgain();
+            return answer;
+        }
+
+        /// <summary>Goes where the others leave room for it, as far as the world lets it.</summary>
+        /// <param name="isStopped">Whether the world has not let it get all the way.</param>
+        /// <returns>False when that is where it is.</returns>
+        internal bool FollowContact(out bool isStopped)
+        {
+            Vector3 left = Contact.Way - Contact.WayInWorld;
+            isStopped = false;
+
+            if (Contact.IsGone || left.magnitude < MinShift)
+            {
+                return false;
+            }
+
+            contactSupport = motor.Shift(left, simulation.SelfVelocity, out contactNormal);
+            Vector3 missing = Contact.Start + Contact.Way - motor.Position;
+
+            // Up and down it follows the ground. Only what somebody has pushed that way can be missing.
+            float pushed = Vector3.Dot(left, motor.Up);
+            missing = Vector3.ProjectOnPlane(missing, motor.Up)
+                + motor.Up * Mathf.Clamp(Vector3.Dot(missing, motor.Up), Mathf.Min(0f, pushed), Mathf.Max(0f, pushed));
+
+            Contact.Way = Contact.WayInWorld = motor.Position - Contact.Start;
+
+            if (missing.magnitude > MaxMissedShift)
+            {
+                Contact.AddWall(-missing.normalized);
+                isStopped = true;
+            }
+
+            return true;
+        }
+
+        /// <summary>See <see cref="KinematicMotor.FindWall"/>.</summary>
+        internal bool FindWall(Vector3 direction, out Vector3 normal, out float distance)
+        {
+            return motor.FindWall(direction, out normal, out distance);
+        }
+
+        internal void AddContact(CharacterMover other, Vector3 normal)
+        {
+            motor.AddContact(other.capsule, normal);
+        }
+
+        /// <summary>False when it is there already, or when it cannot stay there.</summary>
+        internal bool TryGoBack()
+        {
+            if (!Contact.CanStay || Contact.Way == Vector3.zero)
+            {
+                return false;
+            }
+
+            GoBack();
+            Contact.Stop();
+            return true;
+        }
+
+        /// <summary>To where it was when the tick began. It keeps its velocity.</summary>
+        internal void GoBack()
+        {
+            contactSupport = motor.GoBack(Contact.Start, out contactNormal);
+            Contact.Way = Contact.WayInWorld = Vector3.zero;
+            Contact.Moves++;
+        }
+
+        /// <summary>Others have left it less than so much of its way, and it would turn back though it still wants to go the same way.</summary>
+        internal bool CanRest(float limit)
+        {
+            return !Contact.IsGone && Contact.CanStay && Contact.Moves > 0 && contactSupport != null && (Contact.Way.magnitude < limit || (progress.magnitude < limit && !Contact.GetsAhead))
+                && Contact.DoesWalk && (Contact.IsShoved || IsTurningBack());
+        }
+
+        private bool IsTurningBack()
+        {
+            return Vector3.Dot(Contact.Way, lastStep) < 0f && Vector3.Dot(MoveInput.normalized, inputOfLastStep.normalized) > SameInput;
+        }
+
+        /// <summary>How far it would have got per tick lately, also while it rested.</summary>
+        internal void RememberProgress(float share)
+        {
+            progress = Vector3.Lerp(progress, Contact.Way, share);
+        }
+
+        internal void ForgetContactsOutOfReach()
+        {
+            // Others are all it meets, and they are told anew.
+            if (!isDriven)
+            {
+                motor.ForgetContactsOutOfReach();
+            }
+        }
+
+        internal void RememberStep()
+        {
+            if (!Contact.CanStay)
+            {
+                lastStep = Vector3.zero;
+            }
+            else if (Contact.Way.magnitude > MinShift)
+            {
+                lastStep = Contact.Way;
+                inputOfLastStep = MoveInput;
+            }
+        }
+
+        internal void EndContact(float deltaTime)
+        {
+            MovementResult result = LastResult;
+            result.ActualDisplacement = Contact.WayInWorld;
+            result.Crushed |= Contact.IsStuck;
+
+            // With their heads apart, as on a planet, two that meet on the ground would lift each other off it.
+            bool isHeldDown = IsOnGround && contactSupport != null;
+            simulation.EndContact(GetVelocity(Contact.SelfMove), contactSupport, contactNormal, ref result);
+
+            if (Contact.HasPhase)
+            {
+                simulation.EndContactOfPhase(StopAtWalls(Contact.SideMove), StopAtWalls(Contact.FullMove), Contact.Blocked / deltaTime, ref result);
+            }
+
+            LastResult = result;
+
+            Vector3 GetVelocity(Vector3 move)
+            {
+                Vector3 velocity = move / deltaTime;
+                return isHeldDown ? Vector3.ProjectOnPlane(velocity, motor.Up) : velocity;
+            }
+
+            // The others may have turned it into a wall, also into one that it has slid along before.
+            Vector3 StopAtWalls(Vector3 move)
+            {
+                Vector3 velocity = GetVelocity(move);
+                return Contact.StopCount > 0 ? motor.StopAtWalls(velocity, simulation.SelfVelocity, Contact.Stops, Contact.StopCount) : velocity;
+            }
+        }
+
+        internal void EndTick()
+        {
+            if (!simulation.IsInTickOfPhase)
+            {
+                return;
+            }
+
+            MovementResult result = LastResult;
+            simulation.EndTick(ref result);
+            LastResult = result;
+        }
+
+        /// <param name="isGivenToPhysics">The physics step moves it there, so that it is drawn sliding from the start of the tick.</param>
+        internal void CommitPose(bool isLast, bool isGivenToPhysics)
+        {
+            if (isGivenToPhysics)
+            {
+                body.MovePosition(Position);
+
+                if (hasTurned)
+                {
+                    body.MoveRotation(rotation);
+                }
+            }
+            else if (isLast)
+            {
+                Place(Position);
+            }
+            else
+            {
+                body.position = Position;
+
+                if (hasTurned)
+                {
+                    body.rotation = rotation;
+                }
+            }
+
+            hasTurned = false;
+        }
+
+        /// <summary>Otherwise the body is still drawn sliding over from the old place until the next tick.</summary>
+        private void Place(Vector3 position)
+        {
+            body.interpolation = RigidbodyInterpolation.None;
+            transform.SetPositionAndRotation(position, rotation);
+            body.position = position;
+            body.rotation = rotation;
+            body.interpolation = RigidbodyInterpolation.Interpolate;
+        }
+
+        /// <summary>Jumps in the next tick if grounded then. See <see cref="JumpTolerance"/>.</summary>
         public void Jump()
         {
-            jumpRequested = true;
+            jumpTimeLeft = canJump && !isFrozen && !isDriven ? JumpTolerance + TimeTolerance : 0f;
         }
 
         /// <inheritdoc cref="MovementSimulation.AddAcceleration"/>
         public void AddAcceleration(Vector3 acceleration)
         {
-            simulation.AddAcceleration(acceleration);
+            if (!isFrozen && !isDriven)
+            {
+                simulation.AddAcceleration(acceleration);
+            }
         }
 
         /// <inheritdoc cref="MovementSimulation.AddImpulse"/>
         public void AddImpulse(Vector3 velocityChange)
         {
-            simulation.AddImpulse(velocityChange);
+            if (!isFrozen && !isDriven)
+            {
+                simulation.AddImpulse(velocityChange);
+            }
         }
 
-        /// <inheritdoc cref="MovementSimulation.BeginPhase"/>
-        public void BeginPhase(VelocityPhase phase)
+        /// <inheritdoc cref="MovementSimulation.TryBeginPhase"/>
+        /// <remarks>False while it is driven, see <see cref="IsDriven"/>.</remarks>
+        public bool TryBeginPhase(in VelocityPhase phase, uint kind, out int id)
         {
-            simulation.BeginPhase(phase);
+            if (isDriven)
+            {
+                id = 0;
+                return false;
+            }
+
+            return simulation.TryBeginPhase(phase, kind, out id);
+        }
+
+        /// <inheritdoc cref="MovementSimulation.UpdatePhase"/>
+        public bool UpdatePhase(int id, Vector3 direction, float speed)
+        {
+            return simulation.UpdatePhase(id, direction, speed);
+        }
+
+        /// <inheritdoc cref="MovementSimulation.MovePhase"/>
+        public bool MovePhase(int id, Vector3 displacement)
+        {
+            return simulation.MovePhase(id, displacement);
+        }
+
+        /// <inheritdoc cref="MovementSimulation.TryCancelPhase"/>
+        public bool TryCancelPhase(uint kind)
+        {
+            return simulation.TryCancelPhase(kind);
+        }
+
+        /// <inheritdoc cref="MovementSimulation.EndPhase(int)"/>
+        public bool EndPhase(int id)
+        {
+            return simulation.EndPhase(id);
+        }
+
+        /// <inheritdoc cref="MovementSimulation.TrySetHeight"/>
+        /// <remarks>
+        /// Changes the collider as well. Other characters are in the way unless one of the two passes the other, see
+        /// <see cref="ContactRule"/>. Not for use in such a rule. One that is driven grows without looking for room.
+        /// </remarks>
+        public bool TrySetHeight(float height)
+        {
+            if (isDriven)
+            {
+                MovementRunner.ThrowIfBusy();
+                motor.SetHeight(height);
+                FollowHeight();
+                return true;
+            }
+
+            if (height > motor.Height && !float.IsInfinity(height))
+            {
+                CharacterTurns.FindInTheWay(this, height);
+            }
+
+            bool isSet = simulation.TrySetHeight(height);
+            motor.InTheWayOfTurns.Clear();
+
+            if (isSet)
+            {
+                FollowHeight();
+            }
+
+            return isSet;
+        }
+
+        /// <summary>
+        /// Where a driven character's pivot goes in the next tick, and where its head points then, see <see cref="IsDriven"/>. It goes
+        /// straight there and pushes who is in the way. Kept until changed. For a jump that pushes nobody, use <see cref="Teleport"/>.
+        /// </summary>
+        /// <param name="up">It turns there at the start of the tick, without looking for room. None, or one of no length, keeps the old one.</param>
+        /// <exception cref="InvalidOperationException">When it is not driven, or within a tick, see <see cref="MovementRunner"/>.</exception>
+        public void MoveTo(Vector3 position, Vector3 up = default)
+        {
+            MovementRunner.ThrowIfBusy();
+
+            if (!isDriven)
+            {
+                throw new InvalidOperationException("Only a driven character is moved to a place. Set IsDriven first.");
+            }
+
+            if (float.IsNaN(position.sqrMagnitude) || float.IsInfinity(position.sqrMagnitude))
+            {
+                throw new ArgumentException("Position must be finite.", nameof(position));
+            }
+
+            drivenPosition = position;
+            DesiredUp = KinematicMotor.IsDirection(up) ? up : DesiredUp;
         }
 
         /// <summary>Moves the object's pivot without collision or interpolation and drops all motion.</summary>
-        public void Teleport(Vector3 position)
+        /// <param name="up">Also turns it, without looking for room. None, or one of no length, keeps the old one.</param>
+        public void Teleport(Vector3 position, Vector3 up = default)
         {
-            simulation.Teleport(position + centerOffset);
-            jumpRequested = false;
+            drivenPosition = position;
+            drivenVelocity = Vector3.zero;
+            simulation.Teleport(position, up);
+            DesiredUp = KinematicMotor.IsDirection(up) ? motor.Up : DesiredUp;
+            Align(transform.rotation);
+            hasTurned = false;
+            motor.Position = position + centerOffset;
+            Contact.IsGone = true;
+            lastStep = progress = Vector3.zero;
+            jumpTimeLeft = 0f;
+            airTime = float.PositiveInfinity;
             LastResult = default;
+            PlatformVelocity = Vector3.zero;
+            PlatformTurnSpeed = 0f;
+            Place(position);
+        }
 
-            // Otherwise the body is still drawn sliding over from the old place until the next tick.
-            body.interpolation = RigidbodyInterpolation.None;
-            transform.position = position;
-            body.position = position;
-            body.interpolation = RigidbodyInterpolation.Interpolate;
+        /// <inheritdoc cref="MovementSimulation.CaptureState"/>
+        public CharacterState CaptureState()
+        {
+            MovementRunner.ThrowIfBusy();
+            return new CharacterState
+            {
+                Simulation = simulation.CaptureState(),
+                Rotation = rotation,
+                MoveInput = MoveInput,
+                MoveSpeed = MoveSpeed,
+                CanJump = canJump,
+                Frozen = isFrozen,
+                DesiredUp = DesiredUp,
+                Driven = isDriven,
+                DrivenPosition = drivenPosition,
+                DrivenVelocity = drivenVelocity,
+                JumpTimeLeft = jumpTimeLeft,
+                AirTime = airTime,
+                LastStep = lastStep,
+                Progress = progress,
+                InputOfLastStep = inputOfLastStep,
+                ActualDisplacement = LastResult.ActualDisplacement,
+                ResolvedVelocity = LastResult.ResolvedVelocity,
+                SupportNormal = LastResult.SupportNormal,
+                IntentBlocked = LastResult.IntentBlocked,
+                Jumped = LastResult.Jumped,
+                Wedged = LastResult.Wedged,
+                Crushed = LastResult.Crushed,
+                LastTurn = LastTurn,
+                PlatformVelocity = PlatformVelocity,
+                PlatformTurnSpeed = PlatformTurnSpeed,
+            };
+        }
+
+        /// <inheritdoc cref="MovementSimulation.RestoreState"/>
+        /// <remarks>
+        /// The collider is there at once. It is drawn there after the next tick: see <see cref="MovementRunner"/> for how to play
+        /// several. Not while disabled: enabling it drops all motion.
+        /// </remarks>
+        public void RestoreState(in CharacterState state, Collider support = null)
+        {
+            MovementRunner.ThrowIfBusy();
+            state.Check(motor.Radius);
+
+            // What has been written to a transform before that would go over the body later.
+            Physics.SyncTransforms();
+            MovementRunner.FindAllBodies();
+            simulation.RestoreState(state.Simulation, support);
+            rotation = StateValue.GetRotation(state.Rotation, nameof(state.Rotation));
+            hasTurned = false;
+            FollowHeight();
+            MoveInput = state.MoveInput;
+            MoveSpeed = state.MoveSpeed;
+            canJump = state.CanJump;
+            isFrozen = state.Frozen;
+            DesiredUp = state.DesiredUp;
+            isDriven = state.Driven;
+            drivenPosition = state.DrivenPosition;
+            drivenVelocity = state.DrivenVelocity;
+            jumpTimeLeft = state.JumpTimeLeft;
+            airTime = state.AirTime;
+            lastStep = state.LastStep;
+            progress = state.Progress;
+            inputOfLastStep = state.InputOfLastStep;
+            LastResult = new MovementResult
+            {
+                ActualDisplacement = state.ActualDisplacement,
+                ResolvedVelocity = state.ResolvedVelocity,
+                IntentBlocked = state.IntentBlocked,
+                Support = simulation.Support,
+                SupportNormal = simulation.Support is null ? state.SupportNormal : simulation.SupportNormal,
+                Jumped = state.Jumped,
+                Wedged = state.Wedged,
+                Crushed = state.Crushed,
+            };
+            LastTurn = state.LastTurn;
+            PlatformVelocity = state.PlatformVelocity;
+            PlatformTurnSpeed = state.PlatformTurnSpeed;
+            body.position = Position;
+            body.rotation = rotation;
+        }
+
+        /// <inheritdoc cref="MovementSimulation.RestoreContacts"/>
+        public void RestoreContacts(ReadOnlySpan<MovementContact> contacts)
+        {
+            MovementRunner.ThrowIfBusy();
+            simulation.RestoreContacts(contacts);
         }
     }
 }
