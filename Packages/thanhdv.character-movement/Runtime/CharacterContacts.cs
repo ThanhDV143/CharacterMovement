@@ -55,9 +55,23 @@ namespace ThanhDV.CharacterMovement
 
         private const float CurveStep = 0.02f;
 
-        private static readonly List<Pair> Pairs = new();
         private static readonly Comparison<CharacterMover> ByPlace = (a, b) => ComparePlaces(a, a.Contact.Start, b, b.Contact.Start);
-        private static readonly Comparison<Pair> ByTouch = CompareTouches;
+
+        // Large, so they are looked at where they are and not copied.
+        private static Pair[] pairs = new Pair[64];
+        private static Pair[] sortedPairs = new Pair[64];
+        private static long[] pairKeys = new long[64];
+        private static int[] pairOrder = new int[64];
+        private static int pairCount;
+
+        /// <summary>So many of them have been in use in this tick.</summary>
+        private static int usedPairs;
+
+        /// <summary>The farthest way for which all pairs are there.</summary>
+        private static float farthestKnown;
+
+        /// <summary>How far along each one is in the order that <see cref="SetOrder"/> made.</summary>
+        private static float[] places = new float[16];
 
         /// <summary>For each two characters whether they have met.</summary>
         private static bool[] met = Array.Empty<bool>();
@@ -99,8 +113,8 @@ namespace ThanhDV.CharacterMovement
             /// </summary>
             public Vector3 Turn;
 
-            public bool IsOver => A.Contact.IsGone || B.Contact.IsGone;
-            public bool IsInTheWay => IsMet && !IsOver && RuleOfA != CharacterContact.Pass && RuleOfB != CharacterContact.Pass;
+            public readonly bool IsOver => A.Contact.IsGone || B.Contact.IsGone;
+            public readonly bool IsInTheWay => IsMet && !IsOver && RuleOfA != CharacterContact.Pass && RuleOfB != CharacterContact.Pass;
         }
 
         /// <summary>The part of a character in this.</summary>
@@ -526,8 +540,10 @@ namespace ThanhDV.CharacterMovement
 
         public static void Solve(List<CharacterMover> movers, float deltaTime)
         {
-            Pairs.Clear();
+            pairCount = 0;
+            farthestKnown = -1f;
             areOthersWalls = true;
+            CharacterMover.LookAgain();
             SetOrder(movers);
 
             bool isSolved = TrySolve(movers, deltaTime, out bool isAnyMoved) || TrySolveLoosely(movers, deltaTime);
@@ -555,8 +571,10 @@ namespace ThanhDV.CharacterMovement
                 mover.ForgetContactsOutOfReach();
             }
 
-            foreach (Pair pair in Pairs)
+            for (int i = 0; i < pairCount; i++)
             {
+                ref readonly Pair pair = ref pairs[i];
+
                 if (IsTouching(pair, RestSpeed * deltaTime))
                 {
                     pair.A.AddContact(pair.B, pair.Normal);
@@ -574,6 +592,15 @@ namespace ThanhDV.CharacterMovement
                     mover.EndContact(deltaTime);
                 }
             }
+        }
+
+        /// <summary>Keeps nothing of characters that may be destroyed.</summary>
+        public static void Forget()
+        {
+            usedPairs = Mathf.Max(usedPairs, pairCount);
+            Array.Clear(pairs, 0, usedPairs);
+            Array.Clear(sortedPairs, 0, Mathf.Min(usedPairs, sortedPairs.Length));
+            pairCount = usedPairs = 0;
         }
 
         /// <summary>Between two walls those in a row may have to step aside instead of standing firm.</summary>
@@ -649,6 +676,7 @@ namespace ThanhDV.CharacterMovement
             if (met.Length < movers.Count * movers.Count)
             {
                 met = new bool[movers.Count * movers.Count];
+                places = new float[movers.Count];
             }
         }
 
@@ -666,11 +694,40 @@ namespace ThanhDV.CharacterMovement
             return Vector3.Dot(position, new Vector3(0.6124f, 0.3571f, 0.7053f));
         }
 
-        private static int CompareTouches(Pair a, Pair b)
+        /// <summary>By who touches first, then by their order.</summary>
+        private static void SortPairs()
         {
-            int order = a.Touch.CompareTo(b.Touch);
-            order = order == 0 ? a.A.Contact.Index.CompareTo(b.A.Contact.Index) : order;
-            return order == 0 ? a.B.Contact.Index.CompareTo(b.B.Contact.Index) : order;
+            if (pairKeys.Length < pairs.Length)
+            {
+                pairKeys = new long[pairs.Length];
+                pairOrder = new int[pairs.Length];
+                sortedPairs = new Pair[pairs.Length];
+            }
+
+            usedPairs = Mathf.Max(usedPairs, pairCount);
+            bool isSorted = true;
+
+            for (int i = 0; i < pairCount; i++)
+            {
+                ref readonly Pair pair = ref pairs[i];
+                pairKeys[i] = ((long)pair.Touch << 32) | ((long)pair.A.Contact.Index << 16) | (long)pair.B.Contact.Index;
+                pairOrder[i] = i;
+                isSorted &= i == 0 || pairKeys[i - 1] < pairKeys[i];
+            }
+
+            if (isSorted)
+            {
+                return;
+            }
+
+            Array.Sort(pairKeys, pairOrder, 0, pairCount);
+
+            for (int i = 0; i < pairCount; i++)
+            {
+                sortedPairs[i] = pairs[pairOrder[i]];
+            }
+
+            (pairs, sortedPairs) = (sortedPairs, pairs);
         }
 
         /// <summary>Those that hardly get on and turn back stay where the tick began, unless somebody else has gone there.</summary>
@@ -684,8 +741,10 @@ namespace ThanhDV.CharacterMovement
                 mover.Contact.IsInThrong = mover.Contact.IsShoved = false;
             }
 
-            foreach (Pair pair in Pairs)
+            for (int i = 0; i < pairCount; i++)
             {
+                ref readonly Pair pair = ref pairs[i];
+
                 if (IsTouching(pair, limit))
                 {
                     pair.A.Contact.Touching++;
@@ -701,8 +760,10 @@ namespace ThanhDV.CharacterMovement
             {
                 isChanged = false;
 
-                foreach (Pair pair in Pairs)
+                for (int i = 0; i < pairCount; i++)
                 {
+                    ref readonly Pair pair = ref pairs[i];
+
                     if (IsTouching(pair, limit))
                     {
                         isChanged |= pair.A.Contact.JoinThrong(pair.B.Contact);
@@ -721,8 +782,10 @@ namespace ThanhDV.CharacterMovement
             {
                 isChanged = false;
 
-                foreach (Pair pair in Pairs)
+                for (int i = 0; i < pairCount; i++)
                 {
+                    ref readonly Pair pair = ref pairs[i];
+
                     Body a = pair.A.Contact;
                     Body b = pair.B.Contact;
 
@@ -764,14 +827,13 @@ namespace ThanhDV.CharacterMovement
                 mover.Contact.IsStuck = false;
             }
 
-            for (int i = 0; i < Pairs.Count; i++)
+            for (int i = 0; i < pairCount; i++)
             {
-                Pair pair = Pairs[i];
+                ref Pair pair = ref pairs[i];
 
                 if (!pair.IsMet && !pair.IsOver)
                 {
                     TryMeet(ref pair, deltaTime);
-                    Pairs[i] = pair;
                 }
 
                 if (pair.IsInTheWay && GetMissing(pair) > 1.5f * Gap && !AreBothDriven(pair))
@@ -790,48 +852,90 @@ namespace ThanhDV.CharacterMovement
         private static void FindPairs(List<CharacterMover> movers)
         {
             int kept = 0;
-            Array.Clear(met, 0, movers.Count * movers.Count);
+            int count = movers.Count;
+            float farthest = 0f;
 
-            for (int i = 0; i < Pairs.Count; i++)
+            for (int i = 0; i < count; i++)
             {
-                if (Pairs[i].IsMet)
+                farthest = Mathf.Max(farthest, movers[i].Contact.Way.magnitude);
+            }
+
+            if (farthest <= farthestKnown)
+            {
+                for (int i = 0; i < pairCount; i++)
                 {
-                    met[Pairs[i].A.Contact.Index * movers.Count + Pairs[i].B.Contact.Index] = true;
-                    Pairs[kept++] = Pairs[i];
+                    pairs[i].Checked = -1;
+                }
+
+                return;
+            }
+
+            farthestKnown = farthest;
+            Array.Clear(met, 0, count * count);
+
+            for (int i = 0; i < pairCount; i++)
+            {
+                if (pairs[i].IsMet)
+                {
+                    met[pairs[i].A.Contact.Index * count + pairs[i].B.Contact.Index] = true;
+                    pairs[kept++] = pairs[i];
                 }
             }
 
-            Pairs.RemoveRange(kept, Pairs.Count - kept);
-            float farthest = 0f;
+            pairCount = kept;
+            float widest = 0f;
+            float highest = 0f;
 
-            foreach (CharacterMover mover in movers)
+            for (int i = 0; i < count; i++)
             {
-                farthest = Mathf.Max(farthest, mover.Contact.Way.magnitude);
+                CharacterMover mover = movers[i];
+                widest = Mathf.Max(widest, mover.Motor.Radius);
+                highest = Mathf.Max(highest, mover.Motor.Height);
+                places[i] = GetPlace(mover.Contact.Start);
             }
 
-            for (int i = 0; i < movers.Count; i++)
+            // Nobody reaches farther than this. A little more, for the rounding far from the origin.
+            float farthestReach = 2f * widest + Gap + 4f * farthest;
+            float limit = farthestReach + highest;
+            limit = 1.01f * Mathf.Sqrt(farthestReach * farthestReach + limit * limit);
+
+            for (int i = 0; i < count; i++)
             {
-                for (int k = i + 1; k < movers.Count; k++)
+                CharacterMover a = movers[i];
+                Vector3 start = a.Contact.Start;
+
+                for (int k = i + 1; k < count && places[k] - places[i] < limit; k++)
                 {
-                    CharacterMover a = movers[i];
                     CharacterMover b = movers[k];
+                    Vector3 apart = start - b.Contact.Start;
+
+                    if (apart.sqrMagnitude > limit * limit)
+                    {
+                        continue;
+                    }
+
                     float distance = a.Motor.Radius + b.Motor.Radius + Gap;
 
                     // Twice, because others may push them on.
                     float reach = distance + 4f * farthest;
-                    Vector3 apart = a.Contact.Start - b.Contact.Start;
                     float reachAlong = 0.5f * (a.Motor.Height + b.Motor.Height) + reach;
 
                     // First what rules out most of them.
                     if (apart.sqrMagnitude < reach * reach + reachAlong * reachAlong && IsNear(a, b, apart, reach, reachAlong)
-                        && !met[i * movers.Count + k] && a.IsInSameWorld(b))
+                        && !met[i * count + k] && a.IsInSameWorld(b))
                     {
                         bool goAlong = a.Contact.Carrier is not null && ReferenceEquals(a.Contact.Carrier, b.Contact.Carrier);
                         Vector3 carry = goAlong ? a.Contact.WayOfCarrier - b.Contact.WayOfCarrier : Vector3.zero;
                         float? spine = GetSpine(a.Motor, b.Motor);
                         Vector3 turn = goAlong && spine.HasValue && a.Contact.TurnOfCarrier == b.Contact.TurnOfCarrier
                             && Spines.AreParallel(a.Contact.TurnOfCarrier.normalized, a.Motor.Up) ? a.Contact.TurnOfCarrier : Vector3.zero;
-                        Pairs.Add(new Pair { A = a, B = b, Distance = distance, Spine = spine, Checked = -1, Carry = carry, Turn = turn });
+
+                        if (pairCount == pairs.Length)
+                        {
+                            Array.Resize(ref pairs, 2 * pairCount);
+                        }
+
+                        pairs[pairCount++] = new Pair { A = a, B = b, Distance = distance, Spine = spine, Checked = -1, Carry = carry, Turn = turn };
                     }
                 }
             }
@@ -855,27 +959,35 @@ namespace ThanhDV.CharacterMovement
             int lastFair = 0;
 
             // Who touches first is stopped first, and then may not get to the others at all.
-            for (int i = 0; i < Pairs.Count; i++)
+            for (int i = 0; i < pairCount; i++)
             {
-                Pair pair = Pairs[i];
+                ref Pair pair = ref pairs[i];
 
                 if (!pair.IsMet)
                 {
                     float way = GetWay(pair).magnitude;
-                    pair.Touch = way < TouchStep ? 0 : (int)((TryTouch(pair, out float share, out _, out _) ? share * way : way) / TouchStep);
-                    Pairs[i] = pair;
+                    pair.Touch = 0;
+
+                    if (way >= TouchStep)
+                    {
+                        bool isTouched = TryTouch(pair, out float share, out _, out _);
+                        pair.Touch = (int)((isTouched ? share * way : way) / TouchStep);
+
+                        // Until one of the two is moved there is nothing else to find out.
+                        pair.Checked = isTouched ? -1 : pair.A.Contact.Moves + pair.B.Contact.Moves;
+                    }
                 }
             }
 
-            Pairs.Sort(ByTouch);
+            SortPairs();
 
             for (int pass = 0; pass < MaxPassesPerRound; pass++, passes++)
             {
                 bool isMoved = false;
 
-                for (int i = 0; i < Pairs.Count; i++)
+                for (int i = 0; i < pairCount; i++)
                 {
-                    Pair pair = Pairs[i];
+                    ref Pair pair = ref pairs[i];
 
                     if (!pair.IsMet && !pair.IsOver)
                     {
@@ -888,7 +1000,9 @@ namespace ThanhDV.CharacterMovement
 
                         pair.Checked = moves;
                         TryMeet(ref pair, deltaTime);
-                        Pairs[i] = pair;
+
+                        // Off a head, where there may be somebody that has been looked at already.
+                        isMoved |= pair.A.Contact.Moves + pair.B.Contact.Moves != moves;
 
                         if (!pair.IsMet)
                         {
@@ -968,13 +1082,21 @@ namespace ThanhDV.CharacterMovement
             }
 
             pair.IsMet = true;
-            pair.RuleOfA = pair.A.GetContactRule(pair.B);
-            pair.RuleOfB = pair.B.GetContactRule(pair.A);
-
-            // The rules may have changed that.
-            if (!pair.A.CanMeet(pair.B) || !pair.B.CanMeet(pair.A))
+            if (!pair.A.HasContactRule && !pair.B.HasContactRule)
             {
-                pair.RuleOfA = CharacterContact.Pass;
+                pair.RuleOfA = pair.A.CanMeet(pair.B) && pair.B.SeesLayerOf(pair.A) ? CharacterContact.Block : CharacterContact.Pass;
+                pair.RuleOfB = CharacterContact.Block;
+            }
+            else
+            {
+                pair.RuleOfA = pair.A.GetContactRule(pair.B);
+                pair.RuleOfB = pair.B.GetContactRule(pair.A);
+
+                // The rules may have changed that.
+                if (!pair.A.CanMeet(pair.B) || !pair.B.CanMeet(pair.A))
+                {
+                    pair.RuleOfA = CharacterContact.Pass;
+                }
             }
 
             if (pair.IsInTheWay)

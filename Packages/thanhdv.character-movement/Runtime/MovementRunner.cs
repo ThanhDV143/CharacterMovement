@@ -21,6 +21,7 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Those that take part in this tick. What scripts add or remove meanwhile counts from the next one on.</summary>
         private static readonly List<CharacterMover> Moving = new();
         private static readonly HashSet<Rigidbody> Bodies = new();
+        private static readonly HashSet<int> Capsules = new();
         private static bool areBodiesOfAll;
         private static MoverRunner instance;
         private static int tick;
@@ -113,15 +114,23 @@ namespace ThanhDV.CharacterMovement
             return Bodies.Contains(body);
         }
 
+        /// <summary>The same for the collider of that body, which takes no time to look up.</summary>
+        internal static bool IsCapsuleOfMover(int id)
+        {
+            return Capsules.Contains(id);
+        }
+
         /// <summary>From here on <see cref="IsMover"/> knows these and no others.</summary>
         internal static void FindBodies(List<CharacterMover> movers)
         {
             Bodies.Clear();
+            Capsules.Clear();
             areBodiesOfAll = false;
 
             foreach (CharacterMover mover in movers)
             {
                 Bodies.Add(mover.Body);
+                Capsules.Add(mover.CapsuleId);
             }
         }
 
@@ -211,7 +220,14 @@ namespace ThanhDV.CharacterMovement
                     }
                 }
 
-                FindBodies(Moving);
+                if (Moving.Count == Movers.Count)
+                {
+                    FindAllBodies();
+                }
+                else
+                {
+                    FindBodies(Moving);
+                }
 
                 // While everything still stands where it has been seen last.
                 CharacterTurns.Solve(Moving);
@@ -224,6 +240,8 @@ namespace ThanhDV.CharacterMovement
                     }
                 }
 
+                Surroundings.Begin(Moving);
+
                 foreach (CharacterMover mover in Moving)
                 {
                     if (mover.IsThere)
@@ -231,6 +249,8 @@ namespace ThanhDV.CharacterMovement
                         mover.Tick(deltaTime);
                     }
                 }
+
+                Surroundings.End();
 
                 CharacterContacts.Solve(Moving, deltaTime);
 
@@ -254,6 +274,8 @@ namespace ThanhDV.CharacterMovement
             }
             finally
             {
+                Surroundings.End();
+                CharacterContacts.Forget();
                 MovingPlatform.EndTick();
                 IsBusy = false;
             }

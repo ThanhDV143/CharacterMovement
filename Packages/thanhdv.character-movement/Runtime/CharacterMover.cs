@@ -55,6 +55,12 @@ namespace ThanhDV.CharacterMovement
         private Vector3 inputOfLastStep;
         private static int count;
 
+        private GameObject ownObject;
+        private int seenIn;
+        private bool isSolid;
+        private int layer;
+        private static int look;
+
         /// <summary>World-space move direction. Kept until changed.</summary>
         public Vector3 MoveInput { get; set; }
 
@@ -191,11 +197,13 @@ namespace ThanhDV.CharacterMovement
         /// <see cref="Physics.IgnoreCollision(Collider, Collider)"/> is set for the two capsules, and where one of these is disabled
         /// or a trigger.
         /// <para>Only to answer, not to deal damage or the like: in the end others may keep the two from touching. One that is
-        /// teleported or disabled here is out of the way at once.</para>
+        /// teleported or disabled here is out of the way at once. Do not change the level here: the characters have seen it already
+        /// and may heed that from the next tick on only.</para>
         /// </summary>
         public Func<CharacterMover, CharacterContact> ContactRule { get; set; }
 
         internal Rigidbody Body => body;
+        internal int CapsuleId { get; private set; }
         internal KinematicMotor Motor => motor;
         internal CharacterContacts.Body Contact { get; } = new();
 
@@ -208,7 +216,9 @@ namespace ThanhDV.CharacterMovement
             body.isKinematic = true;
             body.interpolation = RigidbodyInterpolation.Interpolate;
 
+            ownObject = gameObject;
             capsule = GetComponent<CapsuleCollider>();
+            CapsuleId = capsule.GetInstanceID();
 
             if (capsule.direction != 1)
             {
@@ -399,9 +409,39 @@ namespace ThanhDV.CharacterMovement
             return IsSolid && other.IsSolid && motor.Sees(other.gameObject.layer) && !Physics.GetIgnoreCollision(capsule, other.capsule);
         }
 
+        internal bool SeesLayerOf(CharacterMover other)
+        {
+            other.Look();
+            return motor.Sees(other.layer);
+        }
+
+        /// <summary>Only a rule can change that while the characters meet, so it is not read again for each of those around.</summary>
+        private void Look()
+        {
+            if (seenIn != look)
+            {
+                seenIn = look;
+                isSolid = IsSolid;
+                layer = ownObject.layer;
+            }
+        }
+
+        /// <summary>From here on what others see of the characters is read anew.</summary>
+        internal static void LookAgain()
+        {
+            look++;
+        }
+
         internal bool CanMeet(CharacterMover other)
         {
-            return !Contact.IsGone && !other.Contact.IsGone && CanTouch(other);
+            if (Contact.IsGone || other.Contact.IsGone)
+            {
+                return false;
+            }
+
+            Look();
+            other.Look();
+            return isSolid && other.isSolid && SeesLayerOf(other) && !Physics.GetIgnoreCollision(capsule, other.capsule);
         }
 
         internal CharacterContact GetContactRule(CharacterMover other)
@@ -409,9 +449,18 @@ namespace ThanhDV.CharacterMovement
             return CanMeet(other) ? AskRule(other) : CharacterContact.Pass;
         }
 
+        internal bool HasContactRule => ContactRule != null;
+
         internal CharacterContact AskRule(CharacterMover other)
         {
-            return ContactRule == null ? CharacterContact.Block : ContactRule(other);
+            if (ContactRule == null)
+            {
+                return CharacterContact.Block;
+            }
+
+            CharacterContact answer = ContactRule(other);
+            LookAgain();
+            return answer;
         }
 
         /// <summary>Goes where the others leave room for it, as far as the world lets it.</summary>
@@ -473,8 +522,7 @@ namespace ThanhDV.CharacterMovement
         /// <summary>To where it was when the tick began. It keeps its velocity.</summary>
         internal void GoBack()
         {
-            motor.Position = Contact.Start;
-            contactSupport = motor.FindSupportHere(out contactNormal);
+            contactSupport = motor.GoBack(Contact.Start, out contactNormal);
             Contact.Way = Contact.WayInWorld = Vector3.zero;
             Contact.Moves++;
         }

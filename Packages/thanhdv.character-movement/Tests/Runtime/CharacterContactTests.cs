@@ -2338,6 +2338,27 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.Less(left.LateStep, 1e-3f, "jitter");
         }
 
+        /// <summary>It slips off one head towards somebody that it would not have touched otherwise.</summary>
+        [Test]
+        public void SlipOffAHead_CountsAsAMove([Values(0.985f, 0.995f, 1.005f, 1.015f, 1.025f, 1.03f)] float away, [Values(0.21f, 0.22f, 0.23f)] float beside,
+            [Values(0.885f, 0.8882f, 0.89f)] float height, [Values(1f, -1f)] float side)
+        {
+            CharacterMover head = CreateMover(Vector3.zero, height: 0.8f);
+            CharacterMover other = CreateMover(new(0f, height - 0.12f, -away * side), height: 0.8f);
+            CharacterMover falling = CreateMover(new(0f, height, -beside * side), height: 0.8f);
+            head.Frozen = other.Frozen = true;
+            falling.Gravity = Vector3.zero;
+            falling.AddImpulse(Vector3.down * 6f);
+
+            for (int i = 0; i < 3; i++)
+            {
+                MovementRunner.Step(Physics.defaultPhysicsScene, 0.02f);
+                float toHead = (falling.Position - head.Position).magnitude;
+                float toOther = (falling.Position - other.Position).magnitude;
+                Assert.Greater(Mathf.Min(toHead, toOther), 2f * Radius, $"tick {i}: {toHead:F4} from the head, {toOther:F4} from the other one");
+            }
+        }
+
         [UnityTest]
         public IEnumerator Contacts_LeaveNoGarbage()
         {

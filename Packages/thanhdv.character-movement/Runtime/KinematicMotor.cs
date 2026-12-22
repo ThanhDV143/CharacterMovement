@@ -147,6 +147,7 @@ namespace ThanhDV.CharacterMovement
         // What is below one place, for as long as the world around cannot have changed: within one tick.
         private bool isGroundKnown;
         private bool knownSupport;
+        private bool isKnownGroundMet;
         private Vector3 knownPlace;
         private Contact knownGround;
         private Vector3 knownNormal;
@@ -419,6 +420,12 @@ namespace ThanhDV.CharacterMovement
             if (carry == null || carry.Length == 0)
             {
                 carryRest = Vector3.zero;
+
+                if (!isRoomKnown)
+                {
+                    LookAround(request.SelfVelocity.magnitude * deltaTime);
+                }
+
                 Depenetrate(Vector3.ProjectOnPlane(request.SelfVelocity * deltaTime, Up));
                 MoveSubstep(resolvedVelocity, Vector3.zero, deltaTime);
             }
@@ -1343,6 +1350,7 @@ namespace ThanhDV.CharacterMovement
         {
             isGroundKnown = false;
             isCarryKnown = false;
+            isRoomKnown = isRoomOpen = isFreeKnown = false;
             lastCounted = null;
         }
 
@@ -1374,7 +1382,9 @@ namespace ThanhDV.CharacterMovement
         /// the jump.
         /// </summary>
         /// <param name="takesOff">Whether the character jumps if it stands.</param>
-        internal Collider FindSupportAfterCarry(Vector3[] carry, float deltaTime, out Vector3 normal, Collider carriedBy = null, Vector3 turn = default, bool takesOff = false)
+        /// <param name="speed">How fast it is before this tick changes that.</param>
+        internal Collider FindSupportAfterCarry(Vector3[] carry, float deltaTime, out Vector3 normal, Collider carriedBy = null, Vector3 turn = default, bool takesOff = false,
+            float speed = 0f)
         {
             Vector3 start = Position;
             ForgetPlace();
@@ -1388,6 +1398,10 @@ namespace ThanhDV.CharacterMovement
                 {
                     MoveInSameTick(new MovementRequest { CarryDisplacements = carry, Carrier = carriedBy, CarrierTurn = turn }, deltaTime);
                 }
+            }
+            else
+            {
+                LookAround(speed * deltaTime);
             }
 
             WayOfCarry = Position - start;
@@ -1440,7 +1454,7 @@ namespace ThanhDV.CharacterMovement
         /// <param name="velocity">It does not move by this here, but one that leaves the ground is not put down on it again.</param>
         internal Collider Shift(Vector3 displacement, Vector3 velocity, out Vector3 normal)
         {
-            ForgetPlace();
+            isCarryKnown = false;
             trackedIntent = resolvedVelocity = sideVelocity = fullVelocity = Vector3.zero;
             MoveSubstep(velocity, displacement, 0f);
             Depenetrate(Vector3.zero);
@@ -1534,6 +1548,13 @@ namespace ThanhDV.CharacterMovement
             normal = isFound ? contact.Normal : Vector3.zero;
             distance = isFound ? contact.Distance : 0f;
             return isFound;
+        }
+
+        /// <summary>Within the same tick.</summary>
+        internal Collider GoBack(Vector3 place, out Vector3 normal)
+        {
+            Position = place;
+            return FindSupport(out normal);
         }
 
         /// <summary>After the character was put somewhere else.</summary>
@@ -1766,7 +1787,15 @@ namespace ThanhDV.CharacterMovement
                 float crestDrop = startsGrounded ? way.magnitude * maxSlopeTangent + climbed : 0f;
 
                 // Straight down only. Where a bank is in the way, the character falls along it like along any other obstacle.
-                bool isFound = FindGroundAt(Position, Mathf.Max(maxDrop, crestDrop), out Contact ground, out Vector3 snapNormal, out Contact blocker);
+                bool isFound = IsGroundKnownHere(true);
+                Contact ground = knownGround;
+                Vector3 snapNormal = knownNormal;
+                Contact blocker = default;
+
+                if (!isFound)
+                {
+                    isFound = FindGroundAt(Position, Mathf.Max(maxDrop, crestDrop), out ground, out snapNormal, out blocker);
+                }
 
                 if (isFound && ground.Distance > maxDrop && !GoesOnFrom(stood, stoodNormal, ground, snapNormal, way.normalized))
                 {
@@ -1779,7 +1808,7 @@ namespace ThanhDV.CharacterMovement
                     Position -= Up * ground.Distance;
                     snapped -= Up * ground.Distance;
                     ground.Distance = 0f;
-                    KnowGround(true, ground, snapNormal);
+                    KnowGround(true, true, ground, snapNormal);
                     groundNormal = snapNormal;
                     ApplyGroundContact();
                 }
@@ -1983,6 +2012,11 @@ namespace ThanhDV.CharacterMovement
             if (Vector3.Dot(ground.Normal, Up) < 0.9999f || !IsConvex(ground.Collider))
             {
                 return false;
+            }
+
+            if (isRoomKnown && ReferenceEquals(onlyInRoom, ground.Collider) && (position - roomPlace).magnitude + tick + BankReach < roomReach)
+            {
+                return true;
             }
 
             int count = Overlap(position, tick + BankReach);
@@ -3433,14 +3467,15 @@ namespace ThanhDV.CharacterMovement
 
         private bool FindGround(out Contact contact, out Vector3 normal)
         {
-            if (isGroundKnown && carrierFilter == CarrierFilter.None && frameFilter == FrameFilter.None && Position.Equals(knownPlace))
+            if (IsGroundKnownHere(false))
             {
                 contact = knownGround;
                 normal = knownNormal;
                 return knownSupport;
             }
 
-            bool supported = FindGroundAt(Position, GroundTolerance, out contact, out normal, out Contact blocker);
+            bool isMet = FindGroundAt(Position, GroundTolerance, out contact, out normal, out Contact blocker);
+            bool supported = isMet;
 
             if (!supported)
             {
@@ -3449,7 +3484,7 @@ namespace ThanhDV.CharacterMovement
                 contact.Normal = normal;
             }
 
-            KnowGround(supported, contact, normal);
+            KnowGround(supported, isMet, contact, normal);
             return supported;
         }
 
@@ -3467,11 +3502,12 @@ namespace ThanhDV.CharacterMovement
             return isFound;
         }
 
-        private void KnowGround(bool supported, in Contact contact, Vector3 normal)
+        private void KnowGround(bool supported, bool isMet, in Contact contact, Vector3 normal)
         {
             // Only with everything that is there.
             isGroundKnown = carrierFilter == CarrierFilter.None && frameFilter == FrameFilter.None;
             knownSupport = supported;
+            isKnownGroundMet = isMet;
             knownPlace = Position;
             knownGround = contact;
             knownNormal = normal;
@@ -3557,6 +3593,11 @@ namespace ThanhDV.CharacterMovement
         private bool FindGroundAt(Vector3 probePos, float distance, out Contact contact, out Vector3 normal, out Contact blocker)
         {
             blocker = default;
+
+            if (TryFindGroundInRoom(probePos, distance, out contact, out normal, out bool isInRoom))
+            {
+                return isInRoom;
+            }
 
             if (TryFindGroundWithSkinAt(probePos, Skin, distance, out contact, out normal, out bool isGround, out blocker))
             {
@@ -4009,9 +4050,15 @@ namespace ThanhDV.CharacterMovement
         {
             contact = default;
 
+            if (isRoomOpen && IsInOpenRoom(position) && IsInOpenRoom(position + direction * (distance + reach)))
+            {
+                contact.Distance = distance;
+                return false;
+            }
+
             // Casts ignore colliders they start inside of, so those are handled first.
             float mostOpposed = -PlaneTolerance;
-            int count = Overlap(position);
+            int count = IsFreeKnownAt(position) ? 0 : Overlap(position);
 
             for (int i = 0; i < count; i++)
             {
@@ -4222,16 +4269,57 @@ namespace ThanhDV.CharacterMovement
 
                 if (count < hits.Length)
                 {
-                    return count;
+                    return LeavesMoversAside ? LeaveOutMovers(count) : count;
                 }
 
                 hits = new RaycastHit[hits.Length * 2];
             }
         }
 
+        /// <summary>In a throng most of what the queries find are others. <see cref="IsIgnored"/> would tell the same, one by one.</summary>
+        private int LeaveOutMovers(int count)
+        {
+            int kept = 0;
+
+            for (int i = 0; i < count; i++)
+            {
+                if (!MovementRunner.IsCapsuleOfMover(hits[i].colliderInstanceID))
+                {
+                    if (kept < i)
+                    {
+                        hits[kept] = hits[i];
+                    }
+
+                    kept++;
+                }
+            }
+
+            return kept;
+        }
+
+        private int LeaveOutMoversNear(int count)
+        {
+            int kept = 0;
+
+            for (int i = 0; i < count; i++)
+            {
+                if (!MovementRunner.IsCapsuleOfMover(overlaps[i].GetInstanceID()))
+                {
+                    overlaps[kept++] = overlaps[i];
+                }
+            }
+
+            return kept;
+        }
+
         /// <summary>False when there is no free place nearby. In a narrow one the skin gives way.</summary>
         private bool Depenetrate(Vector3 expectedMove)
         {
+            if (IsInOpenRoom(Position) || IsFreeKnownAt(Position))
+            {
+                return true;
+            }
+
             return TryDepenetrate(expectedMove, ContactMargin, Skin, out bool isInside) || (!isInside && TryDepenetrate(expectedMove, 0f, NarrowSkin, out _));
         }
 
@@ -4244,6 +4332,7 @@ namespace ThanhDV.CharacterMovement
             for (int iteration = 0; iteration <= MaxDepenetrationIterations; iteration++)
             {
                 bool moved = false;
+                bool isFree = margin >= ContactMargin;
                 isInside = false;
                 int count = Overlap(Position, margin);
 
@@ -4255,6 +4344,8 @@ namespace ThanhDV.CharacterMovement
                         isInside |= !IsConvex(overlaps[i]) && !IsIgnored(overlaps[i]);
                         continue;
                     }
+
+                    isFree = false;
 
                     // The move is not expected to clear what these pushes add: between two surfaces, each push would
                     // then press the character further into the other one.
@@ -4275,6 +4366,11 @@ namespace ThanhDV.CharacterMovement
                     if (isInside)
                     {
                         break;
+                    }
+
+                    if (isFree)
+                    {
+                        KnowFree();
                     }
 
                     recovered += Position - start;
@@ -4300,7 +4396,7 @@ namespace ThanhDV.CharacterMovement
 
                 if (count < overlaps.Length)
                 {
-                    return count;
+                    return LeavesMoversAside ? LeaveOutMoversNear(count) : count;
                 }
 
                 // A full buffer may have dropped a collider, and a dropped wall can be walked through.
