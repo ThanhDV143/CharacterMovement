@@ -267,10 +267,21 @@ namespace ThanhDV.CharacterMovement.Tests
             }
 
             Vector3 from = mover.transform.position;
-            yield return AssertStaysInPlace(platform, mover, 2 * rate, 1e-3f, _ => { }, GetChord(60f));
+            Quaternion before = Quaternion.identity;
+            yield return AssertStaysInPlace(platform, mover, 2 * rate, 1e-3f, _ => before = platform.CaptureState().Rotation, GetChord(60f));
             Assert.Greater(Vector3.Distance(from, mover.transform.position), 5f);
-            Assert.AreEqual(60f, mover.PlatformTurnSpeed, 0.5f);
+            Quaternion turned = platform.CaptureState().Rotation * Quaternion.Inverse(before);
+            Assert.AreEqual(2f * Mathf.Atan(turned.y / turned.w) * Mathf.Rad2Deg * rate, mover.PlatformTurnSpeed, 0.05f);
+
+            // Unity 6 plays an Animation unevenly: 56 to 65 degrees per second from tick to tick at 120 Hz.
+            Assert.AreEqual(60f, mover.PlatformTurnSpeed, kind == "legacy" ? 6f : 0.5f);
         }
+
+#if UNITY_2023_1_OR_NEWER
+        private const AnimatorUpdateMode WithPhysics = AnimatorUpdateMode.Fixed;
+#else
+        private const AnimatorUpdateMode WithPhysics = AnimatorUpdateMode.AnimatePhysics;
+#endif
 
         private void Animate(GameObject source, bool isLegacy)
         {
@@ -291,7 +302,7 @@ namespace ThanhDV.CharacterMovement.Tests
             }
 
             Animator animator = source.AddComponent<Animator>();
-            animator.updateMode = AnimatorUpdateMode.AnimatePhysics;
+            animator.updateMode = WithPhysics;
             AnimationPlayableUtilities.PlayClip(animator, clip, out graph);
         }
 
@@ -550,10 +561,11 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         [UnityTest]
-        public IEnumerator JumpFromAPlatform_DoesNotKeepItsVelocity_UnlessTheGameAddsIt([Values] bool isKept)
+        public IEnumerator JumpFromAPlatform_KeepsItsVelocity_UnlessThatIsSwitchedOff([Values] bool isKept)
         {
             MovingPlatform platform = CreatePlatform(Vector3.zero, new(40f, 1f, 6f));
             CharacterMover mover = CreateMover(Vector3.zero);
+            JsonUtility.FromJsonOverwrite($"{{\"locomotionSettings\":{{\"KeepPlatformVelocity\":{(isKept ? "true" : "false")}}}}}", mover);
             int count = 0;
             Driver driver = CreateDriver<EarlyDriver>();
             driver.Tick = () => platform.MoveTo(Origin + Vector3.right * (5f * ++count * Time.fixedDeltaTime), Quaternion.identity);
@@ -561,15 +573,9 @@ namespace ThanhDV.CharacterMovement.Tests
             mover.Jump();
             yield return WaitTicks(1);
             Assert.IsTrue(mover.LastResult.Jumped);
-
-            if (isKept)
-            {
-                mover.AddImpulse(mover.PlatformVelocity);
-            }
-
             yield return WaitTicks(1);
             Assert.IsFalse(mover.IsGrounded);
-            Assert.AreEqual(isKept ? 5f : 0f, mover.Velocity.x, isKept ? 0.5f : 1e-3f);
+            Assert.AreEqual(isKept ? 5f : 0f, mover.Velocity.x, 1e-3f);
         }
 
         [UnityTest]

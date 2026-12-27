@@ -4,7 +4,7 @@ using UnityEngine;
 namespace ThanhDV.CharacterMovement
 {
     // What was in the way in the last move.
-    public sealed partial class KinematicMotor
+    internal sealed partial class KinematicMotor
     {
         private const int MaxContacts = 8;
 

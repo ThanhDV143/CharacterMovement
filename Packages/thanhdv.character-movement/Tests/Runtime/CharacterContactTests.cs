@@ -1066,6 +1066,13 @@ namespace ThanhDV.CharacterMovement.Tests
             MovingPlatform lift = CreateBox(new(0f, -0.5f, 0f), new(30f, 1f, 30f)).AddComponent<MovingPlatform>();
             CharacterMover[] movers = CreateMovers(false, Vector3.zero, Vector3.left * 0.85f, Vector3.forward * 5f);
             movers[1].ContactRule = _ => CharacterContact.Push;
+
+            // Else the speed of the lift takes them away from it, out of reach of the push.
+            foreach (CharacterMover mover in movers)
+            {
+                JsonUtility.FromJsonOverwrite("{\"locomotionSettings\":{\"KeepPlatformVelocity\":false}}", mover);
+            }
+
             float apart = 0f;
             float pushed = 0f;
             yield return Run(movers, 20, tick =>

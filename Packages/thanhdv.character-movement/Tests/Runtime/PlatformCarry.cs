@@ -1,8 +1,8 @@
 using UnityEngine;
 
-namespace ThanhDV.CharacterMovement
+namespace ThanhDV.CharacterMovement.Tests
 {
-    public static class PlatformCarry
+    internal static class PlatformCarry
     {
         /// <summary>
         /// Fills <paramref name="segments"/> with the path of a point riding a rotating platform. Samples lie on the arc,

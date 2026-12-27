@@ -5,7 +5,7 @@ using UnityEngine;
 namespace ThanhDV.CharacterMovement
 {
     // Turning the capsule to another up, and making it lower or higher.
-    public sealed partial class KinematicMotor
+    internal sealed partial class KinematicMotor
     {
         /// <summary>The way is looked at in slices no wider than this, in radians.</summary>
         private const float TurnSlice = 5f * Mathf.Deg2Rad;

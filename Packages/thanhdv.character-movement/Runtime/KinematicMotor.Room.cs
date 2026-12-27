@@ -3,7 +3,7 @@ using UnityEngine;
 namespace ThanhDV.CharacterMovement
 {
     // Looks around once in a tick. Where there is nothing but the floor, or nothing at all, the way needs no queries.
-    public sealed partial class KinematicMotor
+    internal sealed partial class KinematicMotor
     {
         /// <summary>The capsule stays farther than this above the floor, so that nothing below that can be closer than <see cref="ContactMargin"/>.</summary>
         private const float RoomMargin = 2f * ContactMargin;

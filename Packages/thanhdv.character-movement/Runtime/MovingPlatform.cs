@@ -11,6 +11,7 @@ namespace ThanhDV.CharacterMovement
     /// <para>Below another platform in the hierarchy it is mounted on the nearest one: it moves along with that.</para>
     /// <para>Disabled it goes nowhere by itself, but stays solid and stays on its mount.</para>
     /// </summary>
+    [DefaultExecutionOrder(-100)]
     [RequireComponent(typeof(Rigidbody))]
     public sealed class MovingPlatform : MonoBehaviour
     {
@@ -32,7 +33,7 @@ namespace ThanhDV.CharacterMovement
         private static readonly List<Collider> Solid = new();
         private static bool isAnyMoved;
 
-        [Tooltip("Optional. The platform follows this object, for example one without a mesh that an Animator moves in mode Animate Physics. "
+        [Tooltip("Optional, else a script calls MoveTo. The platform follows this object, for example one without a mesh that an Animator moves in mode Animate Physics. "
             + "Put it below the mount if it shall move along with that.")]
         [SerializeField] private Transform source;
 
@@ -127,6 +128,7 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Is there at once, without riders. The pose is relative like the one of <see cref="MoveTo"/>.</summary>
         public void Teleport(Vector3 position, Quaternion rotation)
         {
+            CheckAwake();
             hasTarget = false;
             isMountKnown = false;
             FindMount();
@@ -152,6 +154,8 @@ namespace ThanhDV.CharacterMovement
 
             foreach (MovingPlatform platform in Teleported)
             {
+                // Unity 6 leaves a body where it is when its transform has moved by very little.
+                platform.SetBody(new Pose(platform.transform.position, platform.transform.rotation));
                 platform.body.interpolation = RigidbodyInterpolation.Interpolate;
 
                 // However near that is to where it was.
@@ -162,6 +166,7 @@ namespace ThanhDV.CharacterMovement
         /// <summary>All that the next tick depends on, besides where it is told to go. Between two ticks.</summary>
         public PlatformState CaptureState()
         {
+            CheckAwake();
             MovementRunner.ThrowIfBusy();
             Pose pose = GetPose(out _);
             bool hasMount = isMountKnown && mount != null;
@@ -188,6 +193,7 @@ namespace ThanhDV.CharacterMovement
         public void RestoreState(in PlatformState state)
         {
             MovementRunner.ThrowIfBusy();
+            CheckAwake();
             state.Check();
 
             // What has been written to a transform before that would go over the body later.
@@ -203,6 +209,14 @@ namespace ThanhDV.CharacterMovement
             SetBody(end);
             givenToPhysicsAt = -1f;
             isDrawnElsewhere = true;
+        }
+
+        private void CheckAwake()
+        {
+            if (body is null)
+            {
+                throw new InvalidOperationException($"{name} is not awake yet. A MovingPlatform can be put somewhere once its object is active.");
+            }
         }
 
         internal PhysicsScene FindWorld()
@@ -432,6 +446,20 @@ namespace ThanhDV.CharacterMovement
             }
 
             return path;
+        }
+
+        /// <summary>How fast a point on the platform is at the end of this tick.</summary>
+        internal Vector3 GetVelocity(Vector3 point, float deltaTime)
+        {
+            // What only goes along with its mount turns about that.
+            MovingPlatform whole = frame == null ? this : frame;
+
+            if (!whole.Moves)
+            {
+                return Vector3.zero;
+            }
+
+            return (whole.end.position - whole.start.position + Vector3.Cross(whole.Turn * Mathf.Deg2Rad, point - whole.end.position)) / deltaTime;
         }
 
         /// <summary>How far it turns during this tick: the axis, as long as the angle in degrees. Only while it <see cref="Moves"/>.</summary>

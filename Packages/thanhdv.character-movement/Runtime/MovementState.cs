@@ -4,7 +4,7 @@ using UnityEngine;
 namespace ThanhDV.CharacterMovement
 {
     /// <summary>
-    /// All that a <see cref="KinematicMotor"/> keeps from one move to the next. These states hold values only, so they can be copied,
+    /// The capsule of a character: where it is, and what it keeps from one move to the next. These states hold values only, so they can be copied,
     /// compared, sent and stored as they are. What they leave out are settings, and what a game keeps itself.
     /// </summary>
     public struct MotorState
@@ -32,7 +32,7 @@ namespace ThanhDV.CharacterMovement
     /// <summary>The active phase and how far it has come. All zero without one.</summary>
     public struct PhaseState
     {
-        /// <inheritdoc cref="MovementSimulation.ActivePhaseId"/>
+        /// <inheritdoc cref="CharacterMover.ActivePhaseId"/>
         public int Id;
         public Vector3 Direction;
         public float Speed;
@@ -63,7 +63,7 @@ namespace ThanhDV.CharacterMovement
         /// <summary>A push was stronger than the phase.</summary>
         public bool IsThrownBack;
 
-        /// <summary>What <see cref="MovementSimulation.MovePhase"/> has asked for since the last tick.</summary>
+        /// <summary>What <see cref="CharacterMover.MovePhase"/> has asked for since the last tick.</summary>
         public Vector3 PendingDisplacement;
 
         internal readonly void Check()
@@ -89,17 +89,17 @@ namespace ThanhDV.CharacterMovement
         }
     }
 
-    /// <summary>All that a <see cref="MovementSimulation"/> keeps from one tick to the next, also what waits for the next one.</summary>
+    /// <summary>How a character moves: all that this keeps from one tick to the next, also what waits for the next one.</summary>
     public struct SimulationState
     {
         public MotorState Motor;
         public PhaseState Phase;
 
-        /// <inheritdoc cref="MovementSimulation.SelfVelocity"/>
+        /// <inheritdoc cref="CharacterMover.Velocity"/>
         public Vector3 Velocity;
         public Vector3 Gravity;
 
-        /// <summary>Whether it stood on something. On what, the game has to say: see <see cref="MovementSimulation.Support"/>.</summary>
+        /// <summary>Whether it stood on something. On what, the game has to say: see <see cref="CharacterMover.Support"/>.</summary>
         public bool HasSupport;
         public Vector3 SupportNormal;
 
@@ -113,14 +113,17 @@ namespace ThanhDV.CharacterMovement
         public bool HasLastGroundSpeed;
         public float LastGroundSpeed;
 
-        /// <summary>See <see cref="MovementSimulation.AddAcceleration"/> and <see cref="MovementSimulation.AddImpulse"/>.</summary>
+        /// <summary>What it still has of the speed of the platform that it has left. Part of <see cref="Velocity"/>. Zero on the ground.</summary>
+        public Vector3 KeptVelocity;
+
+        /// <summary>See <see cref="CharacterMover.AddAcceleration"/> and <see cref="CharacterMover.AddImpulse"/>.</summary>
         public Vector3 PendingAcceleration;
         public Vector3 PendingImpulse;
 
         /// <summary>The highest id of a phase so far. Those that come after it are given again when a tick is played again.</summary>
         public int LastPhaseId;
 
-        /// <inheritdoc cref="MovementSimulation.LastPhaseEnd"/>
+        /// <inheritdoc cref="CharacterMover.LastPhaseEnd"/>
         public int EndedPhaseId;
         public PhaseEndReason PhaseEndReason;
 
@@ -139,6 +142,7 @@ namespace ThanhDV.CharacterMovement
             StateValue.CheckFinite(LastGroundNormal, nameof(LastGroundNormal));
             StateValue.CheckFinite(JumpedOffNormal, nameof(JumpedOffNormal));
             StateValue.CheckFinite(LastGroundSpeed, nameof(LastGroundSpeed));
+            StateValue.CheckFinite(KeptVelocity, nameof(KeptVelocity));
             StateValue.CheckFinite(PendingAcceleration, nameof(PendingAcceleration));
             StateValue.CheckFinite(PendingImpulse, nameof(PendingImpulse));
             StateValue.CheckFinite(VelocityBeforeTurn, nameof(VelocityBeforeTurn));
@@ -175,6 +179,9 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Since it left the ground. Infinite when no jump may come late any more.</summary>
         public float AirTime;
 
+        /// <summary>It was put where it is since the last tick.</summary>
+        public bool IsPutThere;
+
         /// <summary>For who comes to rest in a throng: where it went last, how it got on lately, and where it wanted to go then.</summary>
         public Vector3 LastStep;
         public Vector3 Progress;
@@ -186,6 +193,8 @@ namespace ThanhDV.CharacterMovement
         public Vector3 SupportNormal;
         public bool IntentBlocked;
         public bool Jumped;
+        public bool Landed;
+        public float LandingSpeed;
         public bool Wedged;
         public bool Crushed;
 
@@ -210,6 +219,7 @@ namespace ThanhDV.CharacterMovement
             StateValue.CheckFinite(ActualDisplacement, nameof(ActualDisplacement));
             StateValue.CheckFinite(ResolvedVelocity, nameof(ResolvedVelocity));
             StateValue.CheckFinite(SupportNormal, nameof(SupportNormal));
+            StateValue.CheckFinite(LandingSpeed, nameof(LandingSpeed));
             StateValue.CheckFinite(PlatformVelocity, nameof(PlatformVelocity));
             StateValue.CheckFinite(PlatformTurnSpeed, nameof(PlatformTurnSpeed));
         }

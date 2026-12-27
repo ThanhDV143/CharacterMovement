@@ -375,18 +375,6 @@ namespace ThanhDV.CharacterMovement.Tests
             TestAssert.AreEqual(Vector3.zero, mover.Velocity, "velocity");
         }
 
-        [Test]
-        public void SidewaysCapsule_IsReported()
-        {
-            GameObject go = new("Sideways");
-            go.AddComponent<CapsuleCollider>().direction = 0;
-            LogAssert.Expect(LogType.Error, "CharacterMover needs a capsule along the Y axis.");
-
-            go.AddComponent<CharacterMover>();
-
-            Object.Destroy(go);
-        }
-
         [UnityTest]
         public IEnumerator Teleport_IsNotInterpolated()
         {

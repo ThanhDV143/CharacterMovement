@@ -9,8 +9,10 @@ namespace ThanhDV.CharacterMovement
     /// visuals and facing on a child object: writing to this transform breaks the interpolation.
     /// <para>Below a parent that is scaled more along one axis than along another, the collider changes its shape when the object
     /// turns to another <see cref="Up"/>. That is not supported.</para>
-    /// <para>Usable from Awake on, so not on an inactive prefab instance. Takes over the rigidbody and does not restore it.</para>
+    /// <para>Its Awake comes before that of other scripts, and what it is asked before tells that it stands still where its object is.
+    /// What moves it does not work before, as on an instance of an inactive prefab. Takes over the rigidbody and does not restore it.</para>
     /// </summary>
+    [DefaultExecutionOrder(-100)]
     [RequireComponent(typeof(Rigidbody), typeof(CapsuleCollider))]
     public sealed class CharacterMover : MonoBehaviour
     {
@@ -22,9 +24,10 @@ namespace ThanhDV.CharacterMovement
         /// <summary>Cosine. Who steers farther away from where it wanted to go may turn back.</summary>
         private const float SameInput = 0.9f;
 
+        [Tooltip("In m/s\u00B2, in world space.")]
+        [SerializeField] private Vector3 gravity = new(0f, -20f, 0f);
         [SerializeField] private KinematicMotorSettings motorSettings = new();
         [SerializeField] private LocomotionSettings locomotionSettings = new();
-        [SerializeField] private Vector3 gravity = new(0f, -20f, 0f);
 
         private Rigidbody body;
         private CapsuleCollider capsule;
@@ -48,6 +51,19 @@ namespace ThanhDV.CharacterMovement
         private Vector3 drivenPosition;
         private Vector3 drivenVelocity;
         private bool canJump = true;
+        private bool hasMistake;
+        private MovingPlatform carrier;
+        private bool wasInTheAir;
+        private bool keptGround;
+
+        // Where it stood when the tick began, there on its platform at the end of it.
+        private Vector3 takeoff;
+
+        // Until the next tick is over.
+        private bool isPutThere;
+
+        // How far its platform really took it in this tick, when something has held it back.
+        private Vector3? shortCarry;
         private Collider contactSupport;
         private Vector3 contactNormal;
         private Vector3 lastStep;
@@ -65,13 +81,13 @@ namespace ThanhDV.CharacterMovement
         public Vector3 MoveInput { get; set; }
 
         /// <inheritdoc cref="MovementInput.Speed"/>
-        [field: SerializeField] public float MoveSpeed { get; set; } = 4f;
+        [field: SerializeField, Tooltip("In m/s, along the ground.")] public float MoveSpeed { get; set; } = 4f;
 
         /// <summary>
         /// In seconds. A call of <see cref="Jump"/> that comes earlier than the ground by no more than this, or later than its end,
         /// still works. Zero switches that off.
         /// </summary>
-        [field: SerializeField, Min(0f)] public float JumpTolerance { get; set; } = 0.1f;
+        [field: SerializeField, Min(0f), Tooltip("In seconds. How much too early or too late a jump may be asked for. Zero switches that off.")] public float JumpTolerance { get; set; } = 0.1f;
 
         /// <summary>
         /// Kept until changed. While false, calls of <see cref="Jump"/> are lost, and so is one from before that has not worked yet.
@@ -132,8 +148,18 @@ namespace ThanhDV.CharacterMovement
         /// <inheritdoc cref="MovementSimulation.Gravity"/>
         public Vector3 Gravity
         {
-            get => simulation.Gravity;
-            set => simulation.Gravity = value;
+            get => simulation == null ? gravity : simulation.Gravity;
+            set
+            {
+                if (simulation == null)
+                {
+                    gravity = value;
+                }
+                else
+                {
+                    simulation.Gravity = value;
+                }
+            }
         }
 
         /// <summary>
@@ -144,44 +170,44 @@ namespace ThanhDV.CharacterMovement
         public Vector3 DesiredUp { get; set; }
 
         /// <inheritdoc cref="MovementSimulation.Up"/>
-        public Vector3 Up => simulation.Up;
+        public Vector3 Up => simulation == null ? motorSettings.Up.normalized : simulation.Up;
 
         /// <summary>What became of <see cref="DesiredUp"/> in the last tick.</summary>
         public TurnResult LastTurn { get; private set; }
 
-        public Vector3 Velocity => isDriven ? drivenVelocity : simulation.SelfVelocity;
-        public bool IsGrounded => !isDriven && simulation.IsGrounded;
+        public Vector3 Velocity => isDriven ? drivenVelocity : simulation == null ? Vector3.zero : simulation.SelfVelocity;
+        public bool IsGrounded => !isDriven && simulation != null && simulation.IsGrounded;
 
         /// <summary>Where the object's pivot is at the end of the last tick. It is drawn a little behind that.</summary>
-        public Vector3 Position => simulation.Position - centerOffset;
+        public Vector3 Position => simulation == null ? transform.position : simulation.Position - centerOffset;
 
         /// <summary>The same for how the object is turned. It only follows <see cref="Up"/>.</summary>
-        public Quaternion Rotation => rotation;
+        public Quaternion Rotation => simulation == null ? transform.rotation : rotation;
 
         /// <summary>The layers it collides with: what a game's own look around should take for solid too.</summary>
         public LayerMask CollisionMask => motorSettings.CollisionMask;
 
         /// <inheritdoc cref="MovementSimulation.Support"/>
-        public Collider Support => isDriven ? null : simulation.Support;
+        public Collider Support => isDriven ? null : simulation?.Support;
 
         /// <inheritdoc cref="MovementSimulation.ActivePhaseId"/>
-        public int ActivePhaseId => simulation.ActivePhaseId;
+        public int ActivePhaseId => simulation == null ? 0 : simulation.ActivePhaseId;
 
         /// <inheritdoc cref="MovementSimulation.ActivePhase"/>
-        public VelocityPhase ActivePhase => simulation.ActivePhase;
+        public VelocityPhase ActivePhase => simulation == null ? default : simulation.ActivePhase;
 
         /// <inheritdoc cref="MovementSimulation.LastPhaseEnd"/>
-        public PhaseEnd LastPhaseEnd => simulation.LastPhaseEnd;
+        public PhaseEnd LastPhaseEnd => simulation == null ? default : simulation.LastPhaseEnd;
 
         public MovementResult LastResult { get; private set; }
 
         /// <inheritdoc cref="MovementSimulation.Contacts"/>
-        public ReadOnlySpan<MovementContact> Contacts => simulation.Contacts;
+        public ReadOnlySpan<MovementContact> Contacts => simulation == null ? default : simulation.Contacts;
 
         /// <summary>
-        /// Velocity of the platform that the character stood on when the last tick began, where it stood. Not part of
-        /// <see cref="Velocity"/>: to keep it in a jump, add it as an impulse after the tick in which <see cref="MovementResult.Jumped"/> is set.
-        /// Zero once it has left the platform, so also in a jump that comes late, see <see cref="JumpTolerance"/>.
+        /// Velocity of the platform that the character stood on when the last tick began, where it stood. Zero once it has left that.
+        /// While it stands there this is not part of <see cref="Velocity"/>. Who jumps or walks off takes it along, unless Keep Platform
+        /// Velocity is switched off in the Inspector, and then it is.
         /// </summary>
         public Vector3 PlatformVelocity { get; private set; }
 
@@ -210,6 +236,37 @@ namespace ThanhDV.CharacterMovement
         /// <summary>In the order in which they were created.</summary>
         internal int Number { get; private set; }
 
+        private MovementSimulation Awoken => simulation ?? throw new InvalidOperationException($"{name} is not awake yet. A CharacterMover can be moved once its object is active.");
+
+        /// <summary>In the editor, when it is added to an object. A capsule that has been set already stays.</summary>
+        private void Reset()
+        {
+            CapsuleCollider added = GetComponent<CapsuleCollider>();
+
+            if (added.radius == 0.5f && added.height == 1f && added.center == Vector3.zero)
+            {
+                added.radius = 0.4f;
+                added.height = 1.8f;
+                added.center = new Vector3(0f, 0.9f, 0f);
+            }
+        }
+
+        /// <summary>What makes it impossible to move, or null.</summary>
+        private string FindMistake(float radius, float height)
+        {
+            if (capsule.direction != 1)
+            {
+                return "needs a capsule along the Y axis. Set the Direction of the Capsule Collider to Y-Axis.";
+            }
+
+            if (!(radius > 0f) || float.IsInfinity(radius) || float.IsInfinity(height) || float.IsNaN(height) || transform.lossyScale.y == 0f)
+            {
+                return "needs a capsule with a radius and a height. Check the Capsule Collider and the scale of the object and its parents.";
+            }
+
+            return KinematicMotor.IsDirection(motorSettings.Up) ? null : "needs a direction for Up. Check it below Motor Settings.";
+        }
+
         private void Awake()
         {
             body = GetComponent<Rigidbody>();
@@ -220,16 +277,24 @@ namespace ThanhDV.CharacterMovement
             capsule = GetComponent<CapsuleCollider>();
             CapsuleId = capsule.GetInstanceID();
 
-            if (capsule.direction != 1)
-            {
-                Debug.LogError("CharacterMover needs a capsule along the Y axis.", this);
-            }
-
             Vector3 scale = transform.lossyScale;
             float radius = capsule.radius * Mathf.Max(Mathf.Abs(scale.x), Mathf.Abs(scale.z));
             float height = Mathf.Max(capsule.height * Mathf.Abs(scale.y), 2f * radius);
+            string mistake = FindMistake(radius, height);
+
+            if (mistake != null)
+            {
+                Debug.LogError($"The CharacterMover of {name} is switched off: it {mistake}", this);
+                hasMistake = true;
+
+                // So that what else is asked of it does not fail as well.
+                radius = 0.4f;
+                height = 1.8f;
+                motorSettings.Up = KinematicMotor.IsDirection(motorSettings.Up) ? motorSettings.Up : Vector3.up;
+            }
+
             Number = count++;
-            scaleAlong = scale.y;
+            scaleAlong = scale.y == 0f ? 1f : scale.y;
             firstHeight = height;
             firstCenter = capsule.center;
             firstCenterInBody = centerInBody = Quaternion.Inverse(transform.rotation) * transform.TransformVector(capsule.center);
@@ -241,7 +306,8 @@ namespace ThanhDV.CharacterMovement
                 LeavesMoversAside = true,
             };
             simulation = new MovementSimulation(motor, gravity, locomotionSettings);
-            DesiredUp = motor.Up;
+            DesiredUp = KinematicMotor.IsDirection(DesiredUp) ? DesiredUp : motor.Up;
+            enabled &= !hasMistake;
         }
 
         /// <summary>Makes the collider as high as the motor is.</summary>
@@ -254,9 +320,19 @@ namespace ThanhDV.CharacterMovement
             centerOffset = rotation * centerInBody;
         }
 
-        /// <summary>While disabled, the object may have been moved and pushes keep arriving. Start clean.</summary>
+        /// <summary>
+        /// While disabled, the object may have been moved and pushes keep arriving. Start clean. Unity also disables and enables what is
+        /// put into another scene, which may have physics of its own.
+        /// </summary>
         private void OnEnable()
         {
+            if (hasMistake)
+            {
+                enabled = false;
+                return;
+            }
+
+            motor.World = gameObject.scene.GetPhysicsScene();
             Teleport(transform.position);
             MovementRunner.Add(this);
         }
@@ -331,7 +407,8 @@ namespace ThanhDV.CharacterMovement
                 JumpsLate = JumpTolerance > 0f && airTime < JumpTolerance + TimeTolerance,
             };
 
-            MovingPlatform platform = simulation.KeepsGround ? MovingPlatform.Find(simulation.Support) : null;
+            keptGround = simulation.KeepsGround;
+            MovingPlatform platform = keptGround ? MovingPlatform.Find(simulation.Support) : null;
             Vector3[] carry = null;
             Vector3 carried = Vector3.zero;
             Vector3 turn = Vector3.zero;
@@ -343,8 +420,17 @@ namespace ThanhDV.CharacterMovement
 
             PlatformVelocity = carried / deltaTime;
             PlatformTurnSpeed = carry == null ? 0f : platform.GetTurnAround(motor.Up) / deltaTime;
+            carrier = carry == null ? null : platform;
+            takeoff = carry == null ? Vector3.zero : motor.LowerCenter + carried;
+
             Vector3 start = simulation.Position;
+            wasInTheAir = simulation.Support is null;
+            bool isPushedDown = isPutThere && simulation.IsPushedDown(deltaTime);
             MovementResult result = simulation.Simulate(deltaTime, input, carry, turn);
+
+            // Who has just been put there comes to rest on what is below.
+            wasInTheAir &= !isPutThere || (isPushedDown && simulation.GroundBefore is null);
+            isPutThere = false;
             LastResult = result;
             jumpTimeLeft = result.Jumped ? 0f : jumpTimeLeft - deltaTime;
             airTime = result.Jumped ? float.PositiveInfinity : airTime;
@@ -361,7 +447,18 @@ namespace ThanhDV.CharacterMovement
             Contact.Begin(start, simulation.Position, selfMove, motor.Up, carry == null && !motor.HasLostPlace);
 
             // Who is held back by something does not go along with the others on it.
-            bool isHeldBack = Vector3.ProjectOnPlane(motor.WayOfCarry - carried, motor.Up).magnitude > MaxMissedCarry;
+            bool isHeldBack = false;
+
+            if (carry != null)
+            {
+                Vector3 missed = carried - motor.WayOfCarry;
+                isHeldBack = Vector3.ProjectOnPlane(missed, motor.Up).magnitude > MaxMissedCarry;
+
+                // A ceiling may also have held it down on a lift.
+                bool isHeldDown = Vector3.Dot(carried, motor.Up) > 0f && Vector3.Dot(missed, motor.Up) > MaxMissedCarry;
+                shortCarry = isHeldBack || isHeldDown ? motor.WayOfCarry : null;
+            }
+
             Contact.Carrier = carry == null || isHeldBack ? null : platform.Frame;
             Contact.WayOfCarrier = isHeldBack ? motor.WayOfCarry : carried;
             Contact.TurnOfCarrier = Contact.Carrier == null ? Vector3.zero : turn;
@@ -598,15 +695,58 @@ namespace ThanhDV.CharacterMovement
             }
         }
 
-        internal void EndTick()
+        internal void EndTick(float deltaTime)
         {
-            if (!simulation.IsInTickOfPhase)
+            if (isDriven)
             {
                 return;
             }
 
+            if (simulation.IsInTickOfPhase)
+            {
+                MovementResult result = LastResult;
+                simulation.EndTick(ref result);
+                LastResult = result;
+            }
+
+            simulation.LimitKeptVelocity();
+
+            // A rule for contacts may have teleported it since.
+            if (!isFrozen && !Contact.IsGone && (wasInTheAir || carrier is not null))
+            {
+                ChangeGround(deltaTime);
+            }
+        }
+
+        private void ChangeGround(float deltaTime)
+        {
             MovementResult result = LastResult;
-            simulation.EndTick(ref result);
+
+            if (wasInTheAir)
+            {
+                Collider between = simulation.GroundBetween;
+                bool isGoneAgain = between is not null;
+                MovingPlatform platform = MovingPlatform.Find(isGoneAgain ? between : simulation.Support);
+                Vector3 velocity = platform == null ? Vector3.zero : platform.GetVelocity(motor.LowerCenter, deltaTime);
+
+                // A phase that does not keep the ground takes platforms for walls, also in its last tick.
+                if (locomotionSettings.KeepPlatformVelocity && isGoneAgain && keptGround)
+                {
+                    simulation.LeaveAtOnce(velocity, ref result);
+                }
+                else if (locomotionSettings.KeepPlatformVelocity && !isGoneAgain && platform != null && keptGround)
+                {
+                    simulation.LandOnPlatform(velocity, ref result);
+                }
+
+                simulation.EndFall(velocity, deltaTime, ref result);
+            }
+            else if (locomotionSettings.KeepPlatformVelocity && simulation.Support is null)
+            {
+                Vector3 velocity = shortCarry.HasValue ? shortCarry.Value / deltaTime : carrier.GetVelocity(takeoff, deltaTime);
+                simulation.LeavePlatform(velocity, result.Jumped, ref result);
+            }
+
             LastResult = result;
         }
 
@@ -660,7 +800,7 @@ namespace ThanhDV.CharacterMovement
         {
             if (!isFrozen && !isDriven)
             {
-                simulation.AddAcceleration(acceleration);
+                Awoken.AddAcceleration(acceleration);
             }
         }
 
@@ -669,7 +809,7 @@ namespace ThanhDV.CharacterMovement
         {
             if (!isFrozen && !isDriven)
             {
-                simulation.AddImpulse(velocityChange);
+                Awoken.AddImpulse(velocityChange);
             }
         }
 
@@ -683,31 +823,31 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            return simulation.TryBeginPhase(phase, kind, out id);
+            return Awoken.TryBeginPhase(phase, kind, out id);
         }
 
         /// <inheritdoc cref="MovementSimulation.UpdatePhase"/>
         public bool UpdatePhase(int id, Vector3 direction, float speed)
         {
-            return simulation.UpdatePhase(id, direction, speed);
+            return Awoken.UpdatePhase(id, direction, speed);
         }
 
         /// <inheritdoc cref="MovementSimulation.MovePhase"/>
         public bool MovePhase(int id, Vector3 displacement)
         {
-            return simulation.MovePhase(id, displacement);
+            return Awoken.MovePhase(id, displacement);
         }
 
         /// <inheritdoc cref="MovementSimulation.TryCancelPhase"/>
         public bool TryCancelPhase(uint kind)
         {
-            return simulation.TryCancelPhase(kind);
+            return Awoken.TryCancelPhase(kind);
         }
 
         /// <inheritdoc cref="MovementSimulation.EndPhase(int)"/>
         public bool EndPhase(int id)
         {
-            return simulation.EndPhase(id);
+            return Awoken.EndPhase(id);
         }
 
         /// <inheritdoc cref="MovementSimulation.TrySetHeight"/>
@@ -717,6 +857,8 @@ namespace ThanhDV.CharacterMovement
         /// </remarks>
         public bool TrySetHeight(float height)
         {
+            _ = Awoken;
+
             if (isDriven)
             {
                 MovementRunner.ThrowIfBusy();
@@ -769,9 +911,10 @@ namespace ThanhDV.CharacterMovement
         /// <param name="up">Also turns it, without looking for room. None, or one of no length, keeps the old one.</param>
         public void Teleport(Vector3 position, Vector3 up = default)
         {
+            Awoken.Teleport(position, up);
             drivenPosition = position;
             drivenVelocity = Vector3.zero;
-            simulation.Teleport(position, up);
+            isPutThere = true;
             DesiredUp = KinematicMotor.IsDirection(up) ? motor.Up : DesiredUp;
             Align(transform.rotation);
             hasTurned = false;
@@ -792,7 +935,7 @@ namespace ThanhDV.CharacterMovement
             MovementRunner.ThrowIfBusy();
             return new CharacterState
             {
-                Simulation = simulation.CaptureState(),
+                Simulation = Awoken.CaptureState(),
                 Rotation = rotation,
                 MoveInput = MoveInput,
                 MoveSpeed = MoveSpeed,
@@ -804,6 +947,7 @@ namespace ThanhDV.CharacterMovement
                 DrivenVelocity = drivenVelocity,
                 JumpTimeLeft = jumpTimeLeft,
                 AirTime = airTime,
+                IsPutThere = isPutThere,
                 LastStep = lastStep,
                 Progress = progress,
                 InputOfLastStep = inputOfLastStep,
@@ -812,6 +956,8 @@ namespace ThanhDV.CharacterMovement
                 SupportNormal = LastResult.SupportNormal,
                 IntentBlocked = LastResult.IntentBlocked,
                 Jumped = LastResult.Jumped,
+                Landed = LastResult.Landed,
+                LandingSpeed = LastResult.LandingSpeed,
                 Wedged = LastResult.Wedged,
                 Crushed = LastResult.Crushed,
                 LastTurn = LastTurn,
@@ -828,6 +974,7 @@ namespace ThanhDV.CharacterMovement
         public void RestoreState(in CharacterState state, Collider support = null)
         {
             MovementRunner.ThrowIfBusy();
+            _ = Awoken;
             state.Check(motor.Radius);
 
             // What has been written to a transform before that would go over the body later.
@@ -847,6 +994,7 @@ namespace ThanhDV.CharacterMovement
             drivenVelocity = state.DrivenVelocity;
             jumpTimeLeft = state.JumpTimeLeft;
             airTime = state.AirTime;
+            isPutThere = state.IsPutThere;
             lastStep = state.LastStep;
             progress = state.Progress;
             inputOfLastStep = state.InputOfLastStep;
@@ -858,6 +1006,8 @@ namespace ThanhDV.CharacterMovement
                 Support = simulation.Support,
                 SupportNormal = simulation.Support is null ? state.SupportNormal : simulation.SupportNormal,
                 Jumped = state.Jumped,
+                Landed = state.Landed,
+                LandingSpeed = state.LandingSpeed,
                 Wedged = state.Wedged,
                 Crushed = state.Crushed,
             };
@@ -872,7 +1022,7 @@ namespace ThanhDV.CharacterMovement
         public void RestoreContacts(ReadOnlySpan<MovementContact> contacts)
         {
             MovementRunner.ThrowIfBusy();
-            simulation.RestoreContacts(contacts);
+            Awoken.RestoreContacts(contacts);
         }
     }
 }

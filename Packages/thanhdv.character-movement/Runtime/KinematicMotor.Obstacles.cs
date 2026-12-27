@@ -4,7 +4,7 @@ using UnityEngine;
 namespace ThanhDV.CharacterMovement
 {
     // Platforms that the character does not stand on, and that come by in the same tick: doors, crushers, other lifts.
-    public sealed partial class KinematicMotor
+    internal sealed partial class KinematicMotor
     {
         /// <summary>Flatter than this, as a sine, a slope that comes down does not squeeze the character out sideways.</summary>
         private const float MinSlant = 0.1f;
@@ -171,6 +171,7 @@ namespace ThanhDV.CharacterMovement
             }
             else
             {
+                touchedGround = met.Collider;
                 LandOnPlatform(normal, platformVelocity);
             }
 
@@ -279,6 +280,7 @@ namespace ThanhDV.CharacterMovement
             intentBlocked = false;
             contactCount = 0;
             snapped = settled = recovered = Vector3.zero;
+            touchedGround = null;
             ForgetPlace();
         }
 
@@ -371,6 +373,7 @@ namespace ThanhDV.CharacterMovement
             Course before = SaveCourse();
             StartAgain(start, request);
             contactCount = before.ContactCount;
+            touchedGround = before.TouchedGround;
             SetFrameFilter(FrameFilter.Moving);
             bool isFree = TryMoveAlong(request, deltaTime) && TryGiveWayToAll(start, Position, null, stands, deltaTime, since);
 
@@ -395,6 +398,7 @@ namespace ThanhDV.CharacterMovement
             public Vector3 Position, ResolvedVelocity, SideVelocity, FullVelocity, Snapped, Settled, Recovered;
             public bool IntentBlocked, HasLostPlace;
             public int ContactCount;
+            public Collider TouchedGround;
         }
 
         private Course SaveCourse()
@@ -411,6 +415,7 @@ namespace ThanhDV.CharacterMovement
                 IntentBlocked = intentBlocked,
                 HasLostPlace = HasLostPlace,
                 ContactCount = contactCount,
+                TouchedGround = touchedGround,
             };
         }
 
@@ -419,6 +424,7 @@ namespace ThanhDV.CharacterMovement
             (Position, resolvedVelocity, sideVelocity, fullVelocity) = (course.Position, course.ResolvedVelocity, course.SideVelocity, course.FullVelocity);
             (snapped, settled, recovered) = (course.Snapped, course.Settled, course.Recovered);
             (intentBlocked, HasLostPlace, contactCount) = (course.IntentBlocked, course.HasLostPlace, course.ContactCount);
+            touchedGround = course.TouchedGround;
             ForgetPlace();
         }
 

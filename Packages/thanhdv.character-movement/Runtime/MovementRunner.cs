@@ -267,7 +267,7 @@ namespace ThanhDV.CharacterMovement
                 {
                     if (mover.IsThere)
                     {
-                        mover.EndTick();
+                        mover.EndTick(deltaTime);
                         mover.CommitPose(isLast, isGivenToPhysics);
                     }
                 }

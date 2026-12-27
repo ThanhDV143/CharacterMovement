@@ -4,7 +4,7 @@ using UnityEngine;
 namespace ThanhDV.CharacterMovement
 {
     /// <summary>The once-per-tick part of movement: decides the self velocity, then lets the motor resolve it.</summary>
-    public sealed class MovementSimulation
+    internal sealed class MovementSimulation
     {
         private const float SpeedTolerance = KinematicMotor.SpeedTolerance;
 
@@ -59,6 +59,18 @@ namespace ThanhDV.CharacterMovement
         // What was asked for in the last tick that began on the ground. None before that.
         private float? lastGroundSpeed;
 
+        // What it still has of the speed of the platform that it has left, in the air only.
+        private Vector3 keptVelocity;
+
+        // Within a tick: what the velocity would be if nothing but steering had changed it, and what it was when the move began.
+        private Vector3 steeredVelocity;
+        private Vector3 velocityBeforeMove;
+
+        // Within a tick that begins in the air: how fast it falls, how much of that is new, and whether there was ground before it moved.
+        private float fallSpeed;
+        private float fallGain;
+        private Collider groundBefore;
+
         public Vector3 SelfVelocity { get; private set; }
 
         /// <summary>Zero when there is none. Never used twice by the same character.</summary>
@@ -103,6 +115,18 @@ namespace ThanhDV.CharacterMovement
 
         internal Vector3 SupportNormal => supportNormal;
 
+        /// <summary>The ground that was there in this tick before it moved, or null. It may have jumped off that since.</summary>
+        internal Collider GroundBefore => groundBefore;
+
+        /// <summary>The ground that it has touched and left again within this tick, or null.</summary>
+        internal Collider GroundBetween => Support is not null ? null : groundBefore is not null ? groundBefore : motor.TouchedGround;
+
+        /// <summary>By an impulse or an acceleration in the next tick, besides gravity.</summary>
+        internal bool IsPushedDown(float deltaTime)
+        {
+            return Vector3.Dot(pendingImpulse + pendingAcceleration * deltaTime, motor.Up) < -SpeedTolerance;
+        }
+
         /// <summary>Supported at the end of the last tick and not moving up. Still true when that ground has been destroyed since.</summary>
         public bool IsGrounded => Support is not null && !IsRising;
 
@@ -122,6 +146,9 @@ namespace ThanhDV.CharacterMovement
         internal Vector3 FullVelocity => fullVelocity;
 
         private bool IsRising => Vector3.Dot(SelfVelocity, motor.Up) > SpeedTolerance;
+
+        /// <summary>By more than what a platform on its way up has given it.</summary>
+        private bool IsRisingByItself => Vector3.Dot(SelfVelocity - keptVelocity, motor.Up) > SpeedTolerance;
 
         public MovementSimulation(KinematicMotor motor, Vector3 gravity, LocomotionSettings locomotion = null)
         {
@@ -299,7 +326,7 @@ namespace ThanhDV.CharacterMovement
             motor.ForgetContacts();
             jumpedOffNormal = lastGroundNormal = Vector3.zero;
             hasTurned = false;
-            SelfVelocity = Vector3.zero;
+            SelfVelocity = keptVelocity = Vector3.zero;
             Support = null;
             lastGroundSpeed = null;
             pendingAcceleration = Vector3.zero;
@@ -392,6 +419,7 @@ namespace ThanhDV.CharacterMovement
                 JumpedOffNormal = jumpedOffNormal,
                 HasLastGroundSpeed = lastGroundSpeed.HasValue,
                 LastGroundSpeed = lastGroundSpeed.GetValueOrDefault(),
+                KeptVelocity = keptVelocity,
                 PendingAcceleration = pendingAcceleration,
                 PendingImpulse = pendingImpulse,
                 LastPhaseId = lastPhaseId,
@@ -439,6 +467,7 @@ namespace ThanhDV.CharacterMovement
             lastGroundNormal = state.LastGroundNormal;
             jumpedOffNormal = state.JumpedOffNormal;
             lastGroundSpeed = state.HasLastGroundSpeed ? state.LastGroundSpeed : null;
+            keptVelocity = state.KeptVelocity;
             pendingAcceleration = state.PendingAcceleration;
             pendingImpulse = state.PendingImpulse;
             hasTurned = state.HasTurned;
@@ -491,17 +520,23 @@ namespace ThanhDV.CharacterMovement
             Vector3 slowdown = Vector3.zero;
             Vector3 led = Vector3.zero;
             hasTurned = false;
+            steeredVelocity = SelfVelocity;
             SelfVelocity = input.Frozen ? Vector3.zero : SelfVelocity;
+            keptVelocity = input.Frozen ? Vector3.zero : keptVelocity;
 
             // Only now: other characters may have moved it after its own move.
             lastGroundNormal = IsGrounded ? supportNormal : lastGroundNormal;
 
             // Checked again: the ground or the character may have been moved since the last tick.
             bool takesOff = !hasPhase && !input.Frozen && input.Jump && GetPull() > 0f;
-            bool supported = motor.FindSupportAfterCarry(carryDisplacements, deltaTime, out Vector3 groundNormal, Support, carrierTurn, takesOff, SelfVelocity.magnitude) != null;
+            Collider found = motor.FindSupportAfterCarry(carryDisplacements, deltaTime, out Vector3 groundNormal, Support, carrierTurn, takesOff, SelfVelocity.magnitude);
+            bool supported = found != null;
             bool grounded = supported && !IsRising;
-            bool jumps = takesOff && (grounded || (input.JumpsLate && !IsRising && motor.IsWalkable(lastGroundNormal)));
+            bool jumps = takesOff && (grounded || (input.JumpsLate && !IsRisingByItself && motor.IsWalkable(lastGroundNormal)));
             Vector3 velocity = SelfVelocity;
+            bool isInTheAir = Support is null;
+            groundBefore = isInTheAir && grounded ? found : null;
+            fallGain = 0f;
 
             if (grounded)
             {
@@ -543,14 +578,23 @@ namespace ThanhDV.CharacterMovement
 
             if (!hasPhase)
             {
-                Vector3 steeringNormal = locomotion.KeepClimbSpeed && motor.IsWalkable(jumpedOffNormal) ? jumpedOffNormal : motor.Up;
-                Vector3 steered = ApplyLocomotion(velocity, input, grounded, grounded ? groundNormal : steeringNormal, deltaTime);
-                velocity = grounded ? steered : velocity + motor.StopAtBanks(steered - velocity);
+                if (grounded)
+                {
+                    velocity = ApplyLocomotion(velocity, input, true, groundNormal, deltaTime);
+                }
+                else
+                {
+                    Vector3 steeringNormal = locomotion.KeepClimbSpeed && motor.IsWalkable(jumpedOffNormal) ? jumpedOffNormal : motor.Up;
+                    Vector3 before = velocity;
+                    velocity += motor.StopAtBanks(ApplyLocomotion(velocity, input, false, steeringNormal, deltaTime) - velocity);
+                    steeredVelocity += velocity - before;
+                }
             }
 
             if (!hasPhase || activePhase.GravityMode == GravityMode.Apply)
             {
                 velocity += (gravity - gravityAside) * deltaTime;
+                fallGain = GetPull() * deltaTime;
             }
 
             velocity += pendingImpulse;
@@ -605,6 +649,13 @@ namespace ThanhDV.CharacterMovement
                 StopsOnContact = activePhase.EndOnContact,
                 IgnoresGround = !KeepsGround,
             };
+
+            if (isInTheAir)
+            {
+                fallSpeed = grounded ? fallGain - Vector3.Dot(SelfVelocity, motor.Up) : -Vector3.Dot(velocity, motor.Up);
+            }
+
+            velocityBeforeMove = velocity;
             MovementResult result = motor.MoveInSameTick(request, deltaTime);
             result.Jumped = jumps;
             SelfVelocity = result.ResolvedVelocity;
@@ -637,15 +688,22 @@ namespace ThanhDV.CharacterMovement
             if (!isPhaseDriving)
             {
                 isPhaseDriving = true;
-                sideVelocity = activePhase.EntryVelocity == EntryVelocity.Drop ? Vector3.zero : SelfVelocity;
+                bool drops = activePhase.EntryVelocity == EntryVelocity.Drop;
+                sideVelocity = drops ? Vector3.zero : SelfVelocity;
+                keptVelocity = drops ? Vector3.zero : keptVelocity;
 
                 if (activePhase.EntryVelocity == EntryVelocity.DropVertical)
                 {
-                    sideVelocity = Vector3.ProjectOnPlane(sideVelocity, Vector3.ProjectOnPlane(motor.Up, activePhase.Direction).normalized);
+                    Vector3 dropped = Vector3.ProjectOnPlane(motor.Up, activePhase.Direction).normalized;
+                    sideVelocity = Vector3.ProjectOnPlane(sideVelocity, dropped);
+                    keptVelocity = Vector3.ProjectOnPlane(keptVelocity, dropped);
                 }
             }
 
             sideVelocity = Vector3.ProjectOnPlane(sideVelocity, activePhase.Direction);
+
+            // What the phase writes itself does not come from the platform any more.
+            keptVelocity = Vector3.ProjectOnPlane(keptVelocity, activePhase.Direction);
             float speed = activePhase.Speed * (phaseTimeLeft > deltaTime - PhaseTimeTolerance ? 1f : (float)(phaseTimeLeft / deltaTime));
             slowdown = activePhase.Direction * (activePhase.Speed - speed);
             phaseTimeLeft -= deltaTime;
@@ -677,6 +735,103 @@ namespace ThanhDV.CharacterMovement
             result.ResolvedVelocity = SelfVelocity;
         }
 
+        /// <summary>It has left a platform in this tick and goes on with the speed of that.</summary>
+        internal void LeavePlatform(Vector3 velocity, bool hasJumped, ref MovementResult result)
+        {
+            // A lift on its way down must not weaken a jump.
+            keptVelocity = hasJumped ? motor.RemoveDownward(velocity) : velocity;
+            AddVelocity(keptVelocity, ref result);
+        }
+
+        /// <summary>It has come down and left again in the same tick, so only what lifts it has changed its velocity.</summary>
+        /// <param name="velocity">Of the ground in between.</param>
+        internal void LeaveAtOnce(Vector3 velocity, ref MovementResult result)
+        {
+            Vector3 lift = motor.Up * Mathf.Max(0f, Vector3.Dot(velocity, motor.Up));
+            Vector3 aside = Vector3.ProjectOnPlane(velocity, motor.Up);
+
+            // Aside it had no time to take over anything: it keeps only what it has already.
+            float speed = Mathf.Clamp(Vector3.Dot(SelfVelocity, aside.normalized), 0f, aside.magnitude);
+            keptVelocity = lift + aside.normalized * speed;
+            AddVelocity(lift, ref result);
+        }
+
+        /// <summary>It has come down on a platform in this tick. From now on its velocity is what it has besides that one.</summary>
+        internal void LandOnPlatform(Vector3 velocity, ref MovementResult result)
+        {
+            float rise = Vector3.Dot(velocity, motor.Up);
+
+            // The platform has stopped the fall, but it may also have caught up with who still rises.
+            AddVelocity(motor.Up * (rise - (IsRising ? Mathf.Max(0f, rise) : 0f)) - velocity, ref result);
+        }
+
+        /// <summary>At the end of a tick that began in the air. Tells whether it is over, and how fast it was then.</summary>
+        /// <param name="ground">How fast that moves.</param>
+        internal void EndFall(Vector3 ground, float deltaTime, ref MovementResult result)
+        {
+            // It may have jumped off again at once, or gone over the edge.
+            result.Landed = IsGrounded || GroundBetween is not null;
+
+            if (!result.Landed)
+            {
+                return;
+            }
+
+            float rise = Vector3.Dot(ground, motor.Up);
+            float speed = fallSpeed + rise;
+
+            // A tick moves at one speed, which is right in the middle of it. They met after this share. Not known when it has jumped since.
+            float share = result.Jumped || speed <= SpeedTolerance ? 0.5f : Mathf.Clamp01((rise - Vector3.Dot(result.ActualDisplacement, motor.Up) / deltaTime) / speed);
+            result.LandingSpeed = Mathf.Max(0f, speed + fallGain * (share - 0.5f));
+        }
+
+        private void AddVelocity(Vector3 velocity, ref MovementResult result)
+        {
+            SelfVelocity += velocity;
+            result.ResolvedVelocity = SelfVelocity;
+
+            if (isPhaseDriving)
+            {
+                sideVelocity += velocity;
+                fullVelocity += velocity;
+            }
+        }
+
+        /// <summary>What anything but steering has taken away of the speed of the platform does not come back. At the end of a tick.</summary>
+        internal void LimitKeptVelocity()
+        {
+            if (Support is not null)
+            {
+                keptVelocity = Vector3.zero;
+                return;
+            }
+
+            if (keptVelocity == Vector3.zero)
+            {
+                return;
+            }
+
+            // One after the other: a push forward does not make up for the wall that it leads into.
+            LimitKeptVelocity(steeredVelocity, velocityBeforeMove);
+            LimitKeptVelocity(velocityBeforeMove, SelfVelocity);
+        }
+
+        private void LimitKeptVelocity(Vector3 before, Vector3 after)
+        {
+            Vector3 lost = Vector3.ProjectOnPlane(before - after, motor.Up);
+            float size = lost.magnitude;
+
+            if (size <= SpeedTolerance)
+            {
+                return;
+            }
+
+            // Only along what has stopped it. Who has come to a stop there has nothing left to go on with, however it steered.
+            Vector3 way = lost / size;
+            float kept = Mathf.Max(0f, Vector3.Dot(keptVelocity, way));
+            keptVelocity -= way * (Vector3.Dot(after, way) <= SpeedTolerance ? kept : Mathf.Min(size, kept));
+        }
+
         /// <summary>After the character was moved aside by another one. What it still walks then is what that one has left of it.</summary>
         internal void EndContact(Vector3 selfVelocity, Collider support, Vector3 normal, ref MovementResult result)
         {
@@ -695,10 +850,11 @@ namespace ThanhDV.CharacterMovement
 
         private Vector3 ApplyLocomotion(Vector3 velocity, in MovementInput input, bool grounded, Vector3 surfaceNormal, float deltaTime)
         {
-            Vector3 planar = Vector3.ProjectOnPlane(velocity, motor.Up);
+            // In the air as on the platform that it has left.
+            Vector3 planar = Vector3.ProjectOnPlane(grounded ? velocity : velocity - keptVelocity, motor.Up);
             Vector3 direction = Vector3.ClampMagnitude(Vector3.ProjectOnPlane(input.Move, motor.Up), 1f);
             Vector3 target = direction * (lastGroundSpeed ?? input.Speed);
-            float climb = GetClimbSpeed(direction.normalized, surfaceNormal);
+            float climb = direction == Vector3.zero ? 0f : GetClimbSpeed(direction.normalized, surfaceNormal);
 
             // The speed counts along the surface. After a jump off a slope this holds for the way up that slope,
             // because speeding up there would let the slope catch up with the character.

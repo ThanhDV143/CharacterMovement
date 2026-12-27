@@ -7,7 +7,7 @@ namespace ThanhDV.CharacterMovement
     /// <summary>
     /// Moves a capsule through a physics scene. Only knows world-space vectors: no phases, and of platforms only what moves as one.
     /// </summary>
-    public sealed partial class KinematicMotor
+    internal sealed partial class KinematicMotor
     {
         /// <summary>Gap the motor aims for. Grazing a surface can shrink it to nothing, within rounding error.</summary>
         internal const float Skin = 0.005f;
@@ -96,9 +96,7 @@ namespace ThanhDV.CharacterMovement
         private const int MaxDepenetrationIterations = 4;
         private const int MaxAdvanceIterations = 8;
 
-        private static CapsuleCollider penetrationProbe;
-
-        private readonly PhysicsScene physicsScene;
+        private PhysicsScene physicsScene;
         private readonly float stepHeight;
         private readonly float minWalkableDot;
         private readonly float maxSlopeTangent;
@@ -186,6 +184,7 @@ namespace ThanhDV.CharacterMovement
         private Vector3 snapped;
         private Vector3 settled;
         private Vector3 recovered;
+        private Collider touchedGround;
 
         public float Radius { get; }
         public float Height { get; private set; }
@@ -196,6 +195,9 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>Center of the round bottom. It keeps its distance to the ground when that tilts.</summary>
         internal Vector3 LowerCenter => Position - capOffset;
+
+        /// <summary>What has held the character up at any time of its last move, or null. It may have gone over the edge of it since.</summary>
+        internal Collider TouchedGround { get; private set; }
 
         /// <summary>
         /// The character's own collider, if it has one. The motor passes through it, through every collider on the same
@@ -374,6 +376,7 @@ namespace ThanhDV.CharacterMovement
             KeepsGround = !request.IgnoresGround;
             SetCarrier(request.Carrier);
             snapped = settled = recovered = Vector3.zero;
+            touchedGround = null;
             intoStep = Vector3.zero;
             HasLostPlace = false;
             ForgetContacts();
@@ -388,7 +391,11 @@ namespace ThanhDV.CharacterMovement
                 resolvedVelocity = RemoveDownward(resolvedVelocity);
                 sideVelocity = RemoveDownward(sideVelocity);
                 fullVelocity = fullVelocity == Vector3.zero ? Vector3.zero : RemoveDownward(fullVelocity);
+                touchedGround = ground.Collider;
             }
+
+            // Kept here, as others may still push the character aside in this tick.
+            TouchedGround = touchedGround;
 
             // Not while rising: the simulation still needs the planes of this move then.
             bool rising = Vector3.Dot(resolvedVelocity, Up) > SpeedTolerance;
@@ -1438,7 +1445,16 @@ namespace ThanhDV.CharacterMovement
             return support;
         }
 
-        internal PhysicsScene World => physicsScene;
+        /// <summary>Where it looks around. Only while it stands on nothing.</summary>
+        internal PhysicsScene World
+        {
+            get => physicsScene;
+            set
+            {
+                physicsScene = value;
+                ForgetPlace();
+            }
+        }
 
         internal bool IsInSameWorld(KinematicMotor other)
         {
@@ -1598,6 +1614,7 @@ namespace ThanhDV.CharacterMovement
 
             if (grounded)
             {
+                touchedGround = standing.Collider;
                 groundOffset = GetGroundOffset(standing);
                 ApplyGroundContact();
                 velocity = RemoveDownward(velocity);
@@ -2930,6 +2947,7 @@ namespace ThanhDV.CharacterMovement
             }
 
             grounded = true;
+            touchedGround = contact.Collider;
             hasGroundLeft = false;
             groundNormal = normal;
             groundOffset = GetGroundOffset(contact);
@@ -4415,7 +4433,7 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            CapsuleCollider probe = GetPenetrationProbe();
+            CapsuleCollider probe = PenetrationProbe.Get(physicsScene, other);
             probe.radius = Radius + margin;
             probe.height = Height + 2f * margin;
 
@@ -4441,31 +4459,6 @@ namespace ThanhDV.CharacterMovement
                 position = body.position + turn * (position - body.transform.position);
                 rotation = turn * rotation;
             }
-        }
-
-        /// <summary>ComputePenetration needs a collider instance. One capsule serves every motor.</summary>
-        private static CapsuleCollider GetPenetrationProbe()
-        {
-            if (penetrationProbe == null)
-            {
-                GameObject go = new("KinematicMotor.PenetrationProbe");
-
-                if (Application.isPlaying)
-                {
-                    // Not HideAndDontSave: that would outlive play mode and leak one probe per domain reload.
-                    go.hideFlags = HideFlags.HideInHierarchy;
-                    UnityEngine.Object.DontDestroyOnLoad(go);
-                }
-                else
-                {
-                    go.hideFlags = HideFlags.HideAndDontSave;
-                }
-
-                penetrationProbe = go.AddComponent<CapsuleCollider>();
-                penetrationProbe.enabled = false;
-            }
-
-            return penetrationProbe;
         }
     }
 }

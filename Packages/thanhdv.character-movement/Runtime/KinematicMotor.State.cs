@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace ThanhDV.CharacterMovement
 {
-    public sealed partial class KinematicMotor
+    internal sealed partial class KinematicMotor
     {
         /// <summary>All that the next move depends on, besides the world around.</summary>
         public MotorState CaptureState()

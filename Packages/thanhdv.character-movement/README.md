@@ -12,19 +12,18 @@ Kinematic character movement for 3D games in Unity, for players and bots.
 - No garbage per tick
 
 ## Requirements
-- Unity 2022.3. All tests run on 2022.3.62f2.
-- Unity 6 is not fully tested yet, see [Known issues](#known-issues).
+Unity 2022.3 or Unity 6.3. All tests run on 2022.3.62f2 and 6000.3.27f2.
 
 ## Installation
 ### From a file
 1. Open **Window** → **Package Manager**.
-2. Press **+**, choose **Add package from tarball...** and pick `thanhdv.character-movement-0.1.0-beta.1.tgz`.
+2. Press **+**, choose **Add package from tarball...** and pick `thanhdv.character-movement-0.1.0-beta.2.tgz`.
 
 Keep the file where it is, best inside of the project: Unity reads it from there.
 
 ## Quick start
-1. Create an empty object and add **Character Mover**. It adds a Rigidbody and a Capsule Collider.
-2. Set the capsule, for example Radius `0.4`, Height `1.8`, Center `(0, 0.9, 0)`. The direction has to be the Y axis.
+1. Create an empty object and add **Character Mover**. It adds a Rigidbody and a Capsule Collider for a person of 1.8 m, whose feet are where the object is.
+2. Change the capsule if you need another size. Its direction has to stay the Y axis.
 3. Put the model on a **child object** and turn only that one. Do not write to the transform of the character itself.
 4. Add this script and press Play:
 
@@ -55,11 +54,27 @@ public sealed class Player : MonoBehaviour
 }
 ```
 
-`MoveInput` is a direction in the world and stays until it is changed. The example uses the old Input Manager; with the Input System, set the same members.
+With the **Input System**, which new projects in Unity 6 use, read the input like this instead:
+
+```csharp
+Vector2 stick = InputSystem.actions["Move"].ReadValue<Vector2>();
+mover.MoveInput = new Vector3(stick.x, 0f, stick.y);
+
+if (InputSystem.actions["Jump"].WasPressedThisFrame())
+{
+    mover.Jump();
+}
+```
+
+- `MoveInput` is a direction in the world and stays until it is changed. Length 1 is full speed.
+- `MoveSpeed` is that speed in m/s, also in the Inspector. Jump Height is below **Locomotion Settings**, slopes, steps and layers below **Motor Settings**.
+- To see more, import the sample **Getting Started** in the Package Manager.
 
 ## How to
 ### Read what happened
-`Velocity`, `IsGrounded`, `LastResult` (`Jumped`, `Crushed`, `Wedged`, ...) and `Contacts` tell about the last tick.
+`Velocity`, `IsGrounded`, `LastResult` (`Jumped`, `Landed`, `Crushed`, `Wedged`, ...) and `Contacts` tell about the last tick.
+
+Characters move once per `FixedUpdate`, after the `FixedUpdate` of all other scripts. So what a script sets there counts at once, and what it reads there is from the tick before. Read what lasts for one tick only, like `Jumped` and `Landed`, in `FixedUpdate`: there may be several ticks between two frames.
 
 ### Moving platforms
 Add **Moving Platform** to a platform with a collider, then move it once per tick:
@@ -95,25 +110,30 @@ bool hasRoom = mover.TrySetHeight(1.2f);
 mover.AddImpulse(Vector3.up * 8f);
 ```
 
-### Keep the speed of a platform in a jump
+Who jumps or walks off a moving platform goes on with its speed, and lands on it where it jumped. To switch that off, clear **Keep Platform Velocity** in the Inspector.
+
+### Landing
 ```csharp
 private void FixedUpdate()
 {
-    if (mover.LastResult.Jumped)
+    if (mover.LastResult.Landed && mover.LastResult.LandingSpeed > 12f)
     {
-        mover.AddImpulse(mover.PlatformVelocity);
+        TakeFallDamage(mover.LastResult.LandingSpeed);
     }
 }
 ```
 
+### Push rigidbodies
+For a character they are like walls. The script `PushRigidbodies` in the sample **Getting Started** pushes them.
+
+### Another scene
+A character that is moved to another scene goes on there, also when that has physics of its own. Unity switches it off and on for that, which drops its motion. To keep it, call `CaptureState` before and `RestoreState` after.
+
 ## Left to the game
-- Pushing dynamic rigidbodies
-- Landing events: compare `IsGrounded` with the tick before
 - Camera, animation, turning the model, input
 - Sending state over the network
 
 ## Known issues
-- **Unity 6:** characters in a physics scene of their own (`LocalPhysicsMode.Physics3D`) are not pushed out of what they overlap. The default physics scene is not affected by this.
 - Only capsules along the Y axis, and only 3D physics.
 - Fast runs down stairs steeper than Max Slope Angle may leave the ground for a tick.
 
