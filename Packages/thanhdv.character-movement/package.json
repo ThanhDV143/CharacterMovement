@@ -1,8 +1,8 @@
 {
     "name": "thanhdv.character-movement",
-    "version": "0.0.1",
+    "version": "0.1.0-beta.1",
     "displayName": "Character Movement",
-    "description": "",
+    "description": "Kinematic character movement for 3D games: slopes, steps, moving platforms, contacts between characters, dashes and root motion, any up direction.",
     "unity": "2022.3",
     "keywords": [
         "Character Movement",
