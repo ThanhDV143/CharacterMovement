@@ -1,11 +1,11 @@
 {
   "dependencies": {
-    "com.coplaydev.unity-mcp": "10.3.1-beta.11",
+    "com.coplaydev.unity-mcp": "10.4.1-beta.2",
     "com.unity.ide.rider": "3.0.36",
     "com.unity.ide.visualstudio": "2.0.22",
     "com.unity.test-framework": "1.1.33",
     "com.unity.ugui": "1.0.0",
-    "thanhdv.packagemanager": "https://github.com/ThanhDV143/PackageManager.git?path=/Unity.PackageManager/Packages/thanhdv.packagemanager",
+    "thanhdv.packagemanager": "1.3.0",
     "com.unity.modules.ai": "1.0.0",
     "com.unity.modules.androidjni": "1.0.0",
     "com.unity.modules.animation": "1.0.0",
