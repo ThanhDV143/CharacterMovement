@@ -10,7 +10,11 @@ namespace ThanhDV.CharacterMovement
         [Tooltip("Where the head points at first. In play, use DesiredUp.")]
         public Vector3 Up = Vector3.up;
 
-        /// <summary>Highest step that can be climbed, and the farthest the motor snaps down to stay grounded.</summary>
+        /// <summary>
+        /// Highest step that can be climbed, and the farthest the motor snaps down to stay grounded. Stairs that fall away by about as much in
+        /// one tick are left: with 0.3 m and 50 ticks per second at about 14 m/s downwards, as in a run of 12 m/s on stairs of 51 degrees,
+        /// or of 24 m/s on stairs of 30 degrees.
+        /// </summary>
         [Tooltip("In meters. The highest step that it walks up, and the farthest that it follows the ground down.")]
         [Min(0f)] public float StepHeight = 0.3f;
 

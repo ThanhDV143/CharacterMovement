@@ -1,31 +1,29 @@
 # Character Movement
 Kinematic character movement for 3D games in Unity, for players and bots.
 
-> **Beta.** The API may still change. Call `CharacterMover` through a class of your own game, so that a change touches one place.
-
 - Slopes, steps and stairs, without leaving the ground on the way down
-- Moving platforms: lifts, turntables, rolling decks
-- Characters block, push or pass each other, by a rule that the game gives
-- Dashes, charges and root motion
-- Crouching, impulses, wind, any up direction and gravity
+- Moving platforms: lifts, turntables, rolling decks, platforms on platforms
+- Characters that block, push or pass each other, by a rule of your game
+- Dashes, root motion, crouching, impulses, wind, any gravity and up direction
 - State that can be saved, restored and played again, for network games
-- No garbage per tick, once the buffers are large enough (see [Known issues](#known-issues))
+- No garbage in ordinary ticks, see [Known issues](#known-issues)
 
-## Requirements
-Unity 2022.3 or Unity 6.3. All tests run on 2022.3.62f2 and 6000.3.27f2.
+> **Beta.** The API may still change, see the [changelog](https://github.com/ThanhDV143/CharacterMovement/blob/main/Packages/thanhdv.character-movement/CHANGELOG.md).
 
-## Installation
-### From a file
-1. Open **Window** → **Package Manager**.
-2. Press **+**, choose **Add package from tarball...** and pick `thanhdv.character-movement-0.1.0-beta.2.tgz`.
+## Install
+Requires Unity 2022.3 or newer. All tests run on 2022.3.62f2 and 6000.3.27f2.
 
-Keep the file where it is, best inside of the project: Unity reads it from there.
+- **Git URL** (*Package Manager → + → Add package from git URL*):
+  `https://github.com/ThanhDV143/CharacterMovement.git?path=/Packages/thanhdv.character-movement`
+- **Scoped registry** (*Project Settings → Package Manager*): name `ThanhDVs`, URL `https://upm.thanhdv.com`, scope `thanhdv`; then add `thanhdv.character-movement` by name.
+
+To try it at once, import the sample **Getting Started** on the page of the package and play its scene `GettingStarted`. WASD walks, Space jumps, left Shift dashes while walking, C crouches.
 
 ## Quick start
-1. Create an empty object and add **Character Mover**. It adds a Rigidbody and a Capsule Collider for a person of 1.8 m, whose feet are where the object is.
-2. Change the capsule if you need another size. Its direction has to stay the Y axis.
-3. Put the model on a **child object** and turn only that one. Do not write to the transform of the character itself.
-4. Add this script and press Play:
+1. Have a floor with a 3D collider.
+2. Add **Character Mover** to an empty object above it. It brings a Rigidbody and a capsule for a person of 1.8 m, with the feet where the object is. Change the capsule if you need another size, but keep it along the Y axis.
+3. Put the model on a **child object** and turn only that one. Never move the character by its own Transform or Rigidbody.
+4. Add this script as `Player.cs` and press Play. It reads the old Input Manager, for the **Input System** see below.
 
 ```csharp
 using ThanhDV.CharacterMovement;
@@ -43,8 +41,8 @@ public sealed class Player : MonoBehaviour
 
     private void Update()
     {
-        Vector3 input = new(Input.GetAxisRaw("Horizontal"), 0f, Input.GetAxisRaw("Vertical"));
-        mover.MoveInput = Vector3.ClampMagnitude(input, 1f);
+        Vector2 stick = new(Input.GetAxisRaw("Horizontal"), Input.GetAxisRaw("Vertical"));
+        mover.MoveInput = new Vector3(stick.x, 0f, stick.y);
 
         if (Input.GetKeyDown(KeyCode.Space))
         {
@@ -54,85 +52,48 @@ public sealed class Player : MonoBehaviour
 }
 ```
 
-With the **Input System**, which new projects in Unity 6 use, add `using UnityEngine.InputSystem;` and read the input like this instead. It needs the actions `Move` (a `Vector2`) and `Jump` (a button) among the project-wide actions. Projects made from the templates of Unity 6 have them, in others add them in **Project Settings > Input System Package**:
+`MoveInput` is a direction in the world. It stays until it is changed. Only what of it lies across `Up` counts, and length 1 or more is full speed.
+
+With the **Input System**, add `using UnityEngine.InputSystem;` and replace the two lines that read `Input`. The project-wide actions need a `Move` (`Vector2`) and a `Jump` (button) with keys, as in projects made from the templates of Unity 6:
 
 ```csharp
 Vector2 stick = InputSystem.actions["Move"].ReadValue<Vector2>();
-mover.MoveInput = new Vector3(stick.x, 0f, stick.y);
-
 if (InputSystem.actions["Jump"].WasPressedThisFrame())
-{
-    mover.Jump();
-}
 ```
 
-- `MoveInput` is a direction in the world and stays until it is changed. Length 1 is full speed.
-- `MoveSpeed` is that speed in m/s, also in the Inspector. Jump Height is below **Locomotion Settings**, slopes, steps and layers below **Motor Settings**.
-- To see more, import the sample **Getting Started** in the Package Manager.
+## Settings in the Inspector
+| | Default | |
+|---|---|---|
+| Move Speed | 4 m/s | Along the ground |
+| Jump Tolerance | 0.1 s | How much too early or too late a jump may be asked for |
+| Gravity | (0, -20, 0) m/s² | In the world |
+| **Motor Settings** | | Read once, when the character is created |
+| Up | (0, 1, 0) | Where the head points at first |
+| Step Height | 0.3 m | The highest step it walks up, and the farthest it follows the ground down |
+| Max Slope Angle | 50° | What is steeper is a wall |
+| Collision Mask | all but Ignore Raycast | The layers that are solid for it |
+| **Locomotion Settings** | | |
+| Jump Height | 1.2 m | |
+| Ground Acceleration, Deceleration | 50, 40 m/s² | Deceleration is also how well it stands against wind |
+| Air Acceleration, Deceleration | 15, 4 m/s² | Steering in the air, and slowing down there without input |
+| Keep Climb Speed | on | Who jumps while running up a slope at full speed rises Jump Height above the slope, not above the takeoff |
+| Keep Platform Velocity | on | Who jumps or walks off a platform goes on with its speed |
 
-## How to
-### Read what happened
-`Velocity`, `IsGrounded`, `LastResult` (`Jumped`, `Landed`, `Crushed`, `Wedged`, ...) and `Contacts` tell about the last tick.
+## Ticks, and what to read
+Everything moves by itself once per `FixedUpdate`, at execution order 500, unless you switch that off (see [Play again](#play-again)). Scripts run before that by default: what they set in `FixedUpdate` counts at once, and what they read there is from the tick before. For a script that runs later it is the other way round.
 
-Characters move once per `FixedUpdate`, late in it: after all scripts whose execution order is below 500, as it is unless you change it. So what a script sets there counts at once, and what it reads there is from the tick before. Read what lasts for one tick only, like `Jumped` and `Landed`, in `FixedUpdate`: there may be several ticks between two frames.
+| | |
+|---|---|
+| `IsGrounded`, `Support`, `SupportPlatform` | Whether it stands, on which collider and on which platform |
+| `Velocity` | Seen from the ground it stands on |
+| `OwnVelocity` | What it does by itself. **Use this for animations** |
+| `PlatformVelocity`, `PlatformTurnSpeed` | How the platform moved that it stood on when the tick began |
+| `Position`, `Rotation` | Where it is after the tick. The Transform is drawn a little behind |
+| `Contacts` | Walls, ceilings and characters in the way, eight at most. Not the ground it walks on |
+| `LastResult` | `Jumped`, `Landed`, `LandingSpeed` (seen from the ground), `Crushed` (no room left), `Wedged` (stuck between faces that are too steep), ... |
 
-### Moving platforms
-Add **Moving Platform** to a platform with a collider, then move it once per tick:
+`Contacts` and `LastResult` are about one tick, and there may be several between two frames. So read them in `FixedUpdate`:
 
-```csharp
-private void FixedUpdate()
-{
-    platform.MoveTo(start + Vector3.up * Mathf.PingPong(Time.fixedTime, 3f), Quaternion.identity);
-}
-```
-
-Or set **Source** to an object that an animation moves.
-
-Who comes onto a platform is taken along as fast as the character could brake: at 40 m/s² a platform at 6 m/s has it after 0.15 s. The same goes for who leaves it for other ground, and slides out there. Then it stands still on the platform, however that moves. A wall in the way ends such a slide.
-
-`Velocity` is as seen from the platform. For animations use `OwnVelocity`, what the character does by itself: who is held by a wall while a belt runs below has a velocity, but does not walk.
-
-A platform below another one in the hierarchy rides on it. Where it stands there is what its Transform says seen from the other one, when it is switched on or gets that parent. Platforms that others stand on in the hierarchy must not be mirrored by a negative scale, nor scaled unevenly where something below them is turned. A Transform is drawn between two ticks, or stays behind in ticks that are not drawn. To change the parent while playing and keep the real place, with who stands on it, use the method of the platform:
-
-```csharp
-deck.SetParent(ferry.transform);
-```
-
-`Position` and `Rotation` tell where a platform is after the last tick, wherever it is drawn.
-
-A platform or a character whose object is switched off is an object like any other: it stands where it was after its last tick (switched off by a `ContactRule`, where it is in that tick), and goes along with what it is below of. On again it starts from where its Transform is by then, at rest. To put it elsewhere, for example into a pool, switch it off first and then write its Transform, or use `Teleport`. What is written to its Transform right before it is switched off is lost. `CaptureState` and `RestoreState` of a platform that is off save and put back its place, and leave it off.
-
-Colliders and children of a platform may be changed at any time. Two changes show nowhere: a collider that is switched off and on again before the next tick, and a mesh that is changed in place. Call `RefreshColliders` after those, otherwise ticks that are played again may differ in the last digits.
-
-After ticks that are not drawn, the Transforms of platforms may stand elsewhere until the next drawn tick. So do not place anything by them there. Nor move a platform or a character that is on by its Transform there: use `Teleport` or `MoveTo` (of a character only while it `IsDriven`), because Unity 2022 and Unity 6 take such a move over at different times. While a platform is on, it sets the center of mass and the inertia of its body, and gives back what was there when it is switched off. The same goes for characters.
-
-### Characters that meet
-They block each other unless a rule says otherwise:
-
-```csharp
-mover.ContactRule = other => CharacterContact.Pass;
-```
-
-### Dash
-```csharp
-// 10 m/s for 0.2 s, at most 4 m/s are left at the end.
-mover.TryBeginPhase(new VelocityPhase(direction, 10f, 0.2f, 4f), 1u, out int id);
-```
-
-For root motion use `VelocityPhase.ByDisplacement` with `MovePhase`.
-
-### Teleport, crouch, push
-```csharp
-mover.Teleport(position);
-bool hasRoom = mover.TrySetHeight(1.2f);
-mover.AddImpulse(Vector3.up * 8f);
-```
-
-Who jumps or walks off a moving platform goes on with its speed. So a jump straight up lands where it began, as long as the platform goes straight on at the same speed. To switch that off, clear **Keep Platform Velocity** in the Inspector.
-
-The same goes when the platform is gone under the character: switched off, destroyed, or let through, for example with `Physics.IgnoreCollision`.
-
-### Landing
 ```csharp
 private void FixedUpdate()
 {
@@ -143,49 +104,179 @@ private void FixedUpdate()
 }
 ```
 
-### Push rigidbodies
-For a character they are like walls. The script `PushRigidbodies` in the sample **Getting Started** pushes them.
-
-### Another scene
-A character that is moved to another scene goes on there, also when that has physics of its own. Unity switches it off and on for that, which drops its motion. To keep it, call `CaptureState` before and `RestoreState` after.
-
-### Play again
-`CaptureState` and `RestoreState` save a character and put it back. The same ticks then give exactly the same result, when all of this is the same as well: the build, the Unity version and the kind of device, the state of the world, input and tick length, the answers of `ContactRule`, and how often physics steps and frames are drawn in between.
-
-When you play several ticks in a row, pass `isLast: false` to `MovementRunner.Step` for all but the last one: the bodies are in place at once, and a later tick draws them. The last one, played in fixed time before the physics step, leaves its move to that step, so that it is drawn sliding. Outside of fixed time, or after the physics step that Unity makes, it puts and draws everything in place at once.
-
-In a physics scene that the game steps itself, `Step` cannot know whether that is done already. In fixed time, also after `WaitForFixedUpdate`, it takes the physics step to be still ahead. When it is not, for example within the `OnTriggerEnter` that comes from it, pass `isLast: false`.
-
-One thing is left out: a platform with a Rigidbody of the game somewhere below it in the hierarchy may come out different in the last digits. Keep such a body out of that hierarchy. A part with a **Moving Platform** of its own is fine.
-
-Two characters that start at exactly the same place and are alike in all else go apart to the side that the order of their creation gives. When a game may create them in another order later, give each one a number that stays the same:
-
+## How to
+### Jump, crouch, push, stop
 ```csharp
-mover.TieBreaker = playerId;
+mover.Jump();                               // while CanJump is false, this does nothing
+bool hasRoom = mover.TrySetHeight(1.2f);    // at least twice the radius. False: no room to get up, ask again later
+mover.AddImpulse(Vector3.up * 8f);          // m/s, once
+mover.AddAcceleration(wind);                // m/s², for one tick: call it in every FixedUpdate
+mover.Frozen = true;                        // no walking, falling or jumping. Platforms and pushes still move it
+mover.Teleport(position);                   // at once, and at rest
 ```
 
-A state does not hold the collider that the character stands on, as a state is made of values only. Save `Support` and `SupportPlatform` with it and hand them in again: `mover.RestoreState(state, support, platform)`. Left out, whatever lies at the same height now counts as what it stood on.
+### Gravity and up
+```csharp
+mover.Gravity = -20f * up;    // up has length 1
+mover.DesiredUp = up;
+```
 
-`RestoreState` puts the Transform there at once, and with that of a platform all platforms and characters below it. The states of the platforms may be put back in any order, and those of the characters after them. A character that is told what it stood on may come first as well. Which platforms are switched on, and what their parents are, is for the game to put back, before the states.
+The character turns to `DesiredUp` in one tick, or as soon as there is room (`LastTurn` tells). For a smooth look, turn it little by little.
 
-A character stands on one platform, also when others lie in exactly the same place, and stays with it as long as that bears it. When that one goes, the others are new ground. Which of several it comes down on is told by where they are, how they move in that tick and by their shape; only for those that are alike in all of that, by the order in which they were created. Meshes count as alike when they have the same size and the same number of corners and cannot be read (**Read/Write** is off in their import settings). For decks that shall stand in for each other, use one platform and exchange its parts.
+### Dash
+A *phase* leads the character for a while. There is one at a time.
 
-## Left to the game
-- Camera, animation, turning the model, input
-- Sending state over the network
+```csharp
+private const uint Dash = 1, Stun = 2;    // one bit each
+
+// 10 m/s for 0.2 s, at most 4 m/s are left at the end. The direction must not be zero.
+bool hasBegun = mover.TryBeginPhase(new VelocityPhase(direction, 10f, 0.2f, 4f, canceledBy: Stun), Dash, out int id);
+
+// When the character is stunned:
+mover.TryCancelPhase(Stun);
+```
+
+Another phase, or `TryCancelPhase`, breaks it off only with a bit that is in `canceledBy`. Else `TryBeginPhase` is refused. With the `id`, `UpdatePhase` gives it another direction and speed, and `EndPhase` ends it in any case. `LastPhaseEnd` tells how it ended. The constructor has more: gravity, ending at a wall, leaving the ground.
+
+### Root motion
+On the object with the Animator, whose trigger `Attack` starts a clip with root motion:
+
+```csharp
+private void BeginAttack()
+{
+    // When it is refused, the id is 0. Do not lose the one of the attack that goes on.
+    if (mover.TryBeginPhase(VelocityPhase.ByDisplacement(GravityMode.Apply), Attack, out int id))
+    {
+        attackId = id;
+        animator.SetTrigger("Attack");
+    }
+}
+
+private void OnAnimatorMove()
+{
+    mover.MovePhase(attackId, animator.deltaPosition);
+}
+
+private void EndAttack()
+{
+    mover.EndPhase(attackId);
+}
+```
+
+Such a phase goes on until you end it: one tick after the clip is over, as the end drops what has not been moved yet, and at once when the clip is broken off and in `OnDisable`.
+
+### Moving platforms
+Add **Moving Platform** to an object with a collider and tell it once per tick where to go, here for a lift that is not below another platform:
+
+```csharp
+private void Awake()
+{
+    platform = GetComponent<MovingPlatform>();
+    start = platform.Position;
+}
+
+private void FixedUpdate()
+{
+    platform.MoveTo(start + Vector3.up * Mathf.PingPong(Time.fixedTime, 3f), Quaternion.identity);
+}
+```
+
+Never move it by its own Transform or Rigidbody while it is on.
+
+- **Animated:** set **Source** to another object that an Animator moves in the update mode **Animate Physics** (**Fixed** in Unity 6). It goes before `MoveTo`. If it shall ride along with a platform below, put the source below that one as well.
+- **Getting on and off:** who comes onto a platform slides until it has the speed of the platform, as fast as it can brake. Who jumps or walks off keeps what it has of that speed, also when the platform is gone all at once. Do not add it yourself.
+- **Platforms on platforms:** below another platform in the hierarchy it rides along, and `MoveTo` and `Teleport` are relative to that one. To change the parent in play, use `platform.SetParent(parent)`.
+- **Teleport** puts it elsewhere without who stands on it.
+- **Scale:** no negative scale on a platform with others below it, and no uneven one where something below it is turned.
+- **Colliders** may change at any time. Only after a mesh was changed in place, or a collider was switched off and on again within one tick, call `RefreshColliders`.
+
+### Characters that meet
+They block each other, unless a rule says otherwise. Both are asked: one `Pass` is enough to go through. `Push` moves the other one out of the way.
+
+```csharp
+mover.ContactRule = other => IsFriend(other) ? CharacterContact.Pass : CharacterContact.Block;
+```
+
+Only answer there. Do not deal damage, the two may not touch in the end, and do not change the level.
+
+### Rigidbodies
+A character stands on them and is stopped by them, but does not push them. The script `PushRigidbodies` in the sample does.
+
+### Pools and scenes
+- Switch a character or a platform off **first**, then write its Transform. What is written right before is lost. Switched on again, it starts there at rest.
+- A character that is moved to another scene goes on there, also when that has physics of its own, but at rest. To keep its motion, call `CaptureState` before and `RestoreState` after.
+
+### Characters of other players
+```csharp
+remote.IsDriven = true;                 // before its first tick
+remote.MoveTo(positionFromServer);      // where it goes in the next tick, and stays
+```
+
+It goes there whatever is in the way, and is a moving wall for the others, unless a rule says `Pass`.
+
+## Play again
+For prediction, rollback and replays. Save this between two ticks:
+
+```csharp
+CharacterState state = mover.CaptureState();
+Collider support = mover.Support;
+MovingPlatform platform = mover.SupportPlatform;
+```
+
+Later put it back and play the ticks since then, here for one character that only walks:
+
+```csharp
+mover.RestoreState(state, support, platform);
+bool wasAutomatic = MovementRunner.AutoSimulate;
+MovementRunner.AutoSimulate = false;
+
+try
+{
+    for (int i = 0; i < inputs.Count; i++)
+    {
+        mover.MoveInput = inputs[i];
+        MovementRunner.Step(tickLength, isLast: i == inputs.Count - 1);
+    }
+}
+finally
+{
+    MovementRunner.AutoSimulate = wasAutomatic;
+}
+```
+
+`Step` moves all characters and platforms, or those of one physics scene, but no other rigidbodies. A game that makes all ticks itself leaves `AutoSimulate` off for good.
+
+**The same ticks give exactly the same result** when the rest is the same as well: build, Unity version, kind of device, world, input, tick length, answers of `ContactRule`, and how often physics steps and frames come in between.
+
+- **Order:** first put back what is switched on and who is whose parent, then the platforms with their own `RestoreState`, then the characters.
+- **Support** is not part of the state. Left out, ground at about the same height is looked for, which may be another one or none.
+- **Source** does not go back in time. Clear it and give `MoveTo` where it was while you play again.
+- **TieBreaker:** give each character a number that stays the same, if two may start at exactly the same place and be created in another order later.
+- **Same place, same shape:** of two platforms that lie in each other, the order of creation may decide which one bears a character. Use one platform and exchange its parts.
+- **No Rigidbody of your game** below a platform in the hierarchy, or the last digits may differ. A part with a **Moving Platform** of its own is fine.
+
+**`isLast`** says that this tick is drawn. With `false`, all bodies are in place at once and the Transforms stay behind, so go by `Position` then. With `true` it depends on when `Step` is called:
+
+| | |
+|---|---|
+| In fixed time, before the physics step | That step moves the bodies, and they are drawn sliding |
+| Outside of fixed time, or after the physics step of Unity | All is in place and drawn there at once |
+| In fixed time, in a scene whose physics **your game** steps | Your step is taken to be still ahead, also after `WaitForFixedUpdate`. When it is over, pass `false` |
+
+## Left to your game
+Camera, input, animation, turning the model, sending state over the network.
 
 ## Known issues
 - Only capsules along the Y axis, and only 3D physics.
-- Buffers grow, which makes garbage in that tick, when there is more than ever before of these: pairs of characters close together (from 4096 on), colliders around one character (from 4096 on), and parts of one platform (above 4096).
-- Unity makes a small object for each collider when a script meets it for the first time, so the first touch of a collider makes garbage once. To have that while loading, call `GetComponentsInChildren<Collider>(true)` on the level.
-- In the Unity Editor the first ticks after it was opened make a little garbage once, where functions of Unity are called for the first time. A build with IL2CPP makes none there.
-- A character that is enabled within a `ContactRule` makes garbage in that tick and the next when there is no room for it yet. The room grows with the most characters that were ever enabled at once, so for a pool, enable all of them together once while loading.
-- Who jumps off a platform next to a rigidbody that rides on it keeps the speed that this body had before the physics step. When the physics stops or turns the body in that same tick, that may be too much.
+- Who runs down stairs very fast, by default at about 14 m/s downwards, leaves the ground and flies until it lands.
 - When everyone in a crowd pushes, a door that is too narrow for all that come at once can hold them there for good.
-- Who runs down stairs so fast that they fall away by about Step Height in one tick leaves the ground and flies until it lands. With 0.3 m and 50 ticks per second that begins at about 14 m/s downwards: a run of 12 m/s on stairs of 51°, or of 24 m/s on stairs of 30°.
-
-## Changelog
-See [CHANGELOG.md](CHANGELOG.md).
+- Who jumps off a platform next to a rigidbody that rides on it may keep too much speed, when the physics stops that body in the same tick.
+- Garbage is made when something happens for the first time, or more of it than ever before:
+  - A script meets a collider. Call `GetComponentsInChildren<Collider>(true)` on the level while loading.
+  - Characters are enabled. For a pool, enable all of them together once while loading. Within a `ContactRule` it falls into the tick.
+  - A platform gets more parts.
+  - About 4096 pairs of characters are close together, or 4096 colliders are around one character or part of one platform.
+  - In the Editor, the first ticks after it was opened.
 
 ## License
-MIT, see [LICENSE.md](LICENSE.md).
+MIT, see [LICENSE.md](https://github.com/ThanhDV143/CharacterMovement/blob/main/LICENSE.md).
