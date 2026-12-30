@@ -63,6 +63,53 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.AreEqual(KinematicMotor.Skin, moved.y, 1e-3f, "feet on the floor");
         }
 
+        /// <summary>One that is driven looks for no room, but it tells of its turn, and its collider follows as with anybody.</summary>
+        [UnityTest]
+        public IEnumerator Driven_TurnsAndGrows()
+        {
+            CapsuleCollider capsule = mover.GetComponent<CapsuleCollider>();
+            mover.IsDriven = true;
+            yield return WaitTicks(2);
+            mover.MoveTo(Origin + Vector3.up * 3f, Vector3.right);
+            yield return WaitTicks(1);
+            Assert.AreEqual(TurnResult.Turned, mover.LastTurn);
+            yield return WaitTicks(1);
+            Assert.AreEqual(TurnResult.Unchanged, mover.LastTurn);
+            Assert.IsTrue(mover.TrySetHeight(1.2f));
+            Assert.AreEqual(1.2f, capsule.height, 1e-3f);
+        }
+
+        /// <summary>Put elsewhere from a platform on its way, nothing is told of that any more.</summary>
+        [UnityTest]
+        public IEnumerator Teleport_FromAPlatform_TellsNoneOfItsSpeed()
+        {
+            GameObject deck = new("Deck");
+            deck.transform.position = Origin + Vector3.up * 5f;
+            deck.AddComponent<BoxCollider>().size = new(20f, 1f, 20f);
+            MovingPlatform platform = deck.AddComponent<MovingPlatform>();
+
+            try
+            {
+                mover.Teleport(Origin + Vector3.up * 5.5f);
+
+                for (int i = 1; i < 5; i++)
+                {
+                    platform.MoveTo(Origin + new Vector3(0.1f * i, 5f, 0f), Quaternion.Euler(0f, i, 0f));
+                    yield return WaitTicks(1);
+                }
+
+                Assert.Greater(mover.PlatformVelocity.magnitude, 1f, "setup");
+                Assert.AreNotEqual(0f, mover.PlatformTurnSpeed, "setup");
+                mover.Teleport(Origin);
+                Assert.AreEqual(Vector3.zero, mover.PlatformVelocity);
+                Assert.AreEqual(0f, mover.PlatformTurnSpeed);
+            }
+            finally
+            {
+                Object.Destroy(deck);
+            }
+        }
+
         [UnityTest]
         public IEnumerator Jump_IsConsumedOnce()
         {
@@ -373,18 +420,6 @@ namespace ThanhDV.CharacterMovement.Tests
 
             TestAssert.AreEqual(target, mover.GetComponent<Rigidbody>().position, "position", 0.02f);
             TestAssert.AreEqual(Vector3.zero, mover.Velocity, "velocity");
-        }
-
-        [Test]
-        public void SidewaysCapsule_IsReported()
-        {
-            GameObject go = new("Sideways");
-            go.AddComponent<CapsuleCollider>().direction = 0;
-            LogAssert.Expect(LogType.Error, "CharacterMover needs a capsule along the Y axis.");
-
-            go.AddComponent<CharacterMover>();
-
-            Object.Destroy(go);
         }
 
         [UnityTest]

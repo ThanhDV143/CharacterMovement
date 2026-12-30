@@ -7,8 +7,9 @@ namespace ThanhDV.CharacterMovement
     /// <summary>
     /// Moves every <see cref="MovingPlatform"/> and every <see cref="CharacterMover"/> in one go, by itself once per FixedUpdate, or
     /// when the game says so.
-    /// <para>To play ticks again: put the world back, platforms first and mounts before what is on them, then the characters, each
-    /// with its RestoreState. Then for each tick give the same input as before and call <see cref="Step(PhysicsScene, float, bool)"/>.
+    /// <para>To play ticks again: put the world back, then the platforms in any order, then the characters, each with its RestoreState.
+    /// A character that is told what it stood on may come before them. Then for each tick give the same input as before and call
+    /// <see cref="Step(PhysicsScene, float, bool)"/>.
     /// What <see cref="MovingPlatform.Source"/> follows does not go back, so use <see cref="MovingPlatform.MoveTo"/> instead.
     /// Objects that are enabled, disabled or get another parent lose their motion, so do that before restoring.</para>
     /// </summary>
@@ -18,7 +19,7 @@ namespace ThanhDV.CharacterMovement
         private static readonly List<CharacterMover> Movers = new();
         private static readonly List<PhysicsScene> Worlds = new();
 
-        /// <summary>Those that take part in this tick. What scripts add or remove meanwhile counts from the next one on.</summary>
+        /// <summary>Those that take part in this tick. What scripts add meanwhile counts from the next one on, what they remove at once.</summary>
         private static readonly List<CharacterMover> Moving = new();
         private static readonly HashSet<Rigidbody> Bodies = new();
         private static readonly HashSet<int> Capsules = new();
@@ -26,13 +27,16 @@ namespace ThanhDV.CharacterMovement
         private static MoverRunner instance;
         private static int tick;
 
+        /// <summary>For so many characters there is room in all lists.</summary>
+        private static int room;
+
         /// <summary>
         /// True at first: everything moves once per FixedUpdate, late in it, so that what scripts say in theirs counts at once.
         /// While false nothing moves until <see cref="Step(float, bool)"/> is called.
         /// </summary>
         public static bool AutoSimulate { get; set; } = true;
 
-        /// <summary>Characters move, or the rules between them are asked. Nothing may change them then.</summary>
+        /// <summary>Characters move, or the rules between them are asked. What calls <see cref="ThrowIfBusy"/> is not allowed then.</summary>
         internal static bool IsBusy { get; set; }
 
         /// <summary>When entering play mode does not load the scripts again, what a game has set would stay.</summary>
@@ -62,7 +66,9 @@ namespace ThanhDV.CharacterMovement
         /// False when another tick follows before anything is drawn: all bodies stand at the end of it at once, but are not drawn there.
         /// The last one, when called from a FixedUpdate, is drawn sliding from its start to its end as usual. The physics step that
         /// follows moves the bodies then. Where Unity does not make that step, as in a physics scene of its own, the game has to, or
-        /// passes false. Outside of a FixedUpdate all stands and is drawn at the end of the last one at once.
+        /// passes false. Outside of a FixedUpdate, and after the physics step of Unity (a <c>WaitForFixedUpdate</c>, an <c>OnTriggerEnter</c>),
+        /// all stands and is drawn at the end of the last one at once. That step is known from the last script in FixedUpdate, so the execution
+        /// order int.MaxValue is taken.
         /// </param>
         /// <exception cref="InvalidOperationException">Within another step, or within a <see cref="CharacterMover.ContactRule"/>.</exception>
         public static void Step(PhysicsScene scene, float deltaTime, bool isLast = true)
@@ -75,20 +81,53 @@ namespace ThanhDV.CharacterMovement
             }
 
             FindWorlds();
-            StepWorld(scene, deltaTime, isLast);
+
+            // Where nobody is there is nothing to do, and nothing to set up for it.
+            if (HasWorld(scene))
+            {
+                StepWorld(scene, deltaTime, isLast);
+            }
         }
 
         internal static void Add(MovingPlatform platform)
         {
             CreateInstance();
             Platforms.Add(platform);
+            MakeRoomForWorlds();
+            MovingPlatform.MakeRoom(Platforms.Capacity);
         }
 
         internal static void Add(CharacterMover mover)
         {
             CreateInstance();
             Movers.Add(mover);
+            CharacterContacts.PrepareOrdering(mover);
+            MakeRoomForWorlds();
             areBodiesOfAll = false;
+
+            // Here, where a new character costs memory anyway, and not in the tick that it joins. But a tick may be going on.
+            if (!IsBusy)
+            {
+                MakeRoom();
+            }
+        }
+
+        /// <summary>For so many characters as there are, and for those to come. Seldom, as the capacity doubles.</summary>
+        private static void MakeRoom()
+        {
+            int count = Movers.Capacity;
+
+            if (count <= room)
+            {
+                return;
+            }
+
+            room = count;
+            Moving.Capacity = Mathf.Max(Moving.Capacity, count);
+            Bodies.EnsureCapacity(count);
+            Capsules.EnsureCapacity(count);
+            CharacterTurns.MakeRoom(count);
+            CharacterContacts.MakeRoom(count);
         }
 
         internal static void Remove(MovingPlatform platform)
@@ -169,7 +208,17 @@ namespace ThanhDV.CharacterMovement
                 GameObject go = new("CharacterMover.Runner") { hideFlags = HideFlags.HideInHierarchy };
                 UnityEngine.Object.DontDestroyOnLoad(go);
                 instance = go.AddComponent<MoverRunner>();
+                PhysicsStepAhead.Prepare();
+                CharacterContacts.Prepare();
+                Surroundings.Prepare();
+                MeshContent.Prepare();
             }
+        }
+
+        /// <summary>Each of them may be in a world of its own.</summary>
+        private static void MakeRoomForWorlds()
+        {
+            Worlds.Capacity = Mathf.Max(Worlds.Capacity, Movers.Capacity + Platforms.Capacity);
         }
 
         private static void FindWorlds()
@@ -187,29 +236,39 @@ namespace ThanhDV.CharacterMovement
             }
         }
 
-        private static void AddWorld(PhysicsScene world)
+        /// <summary>List.Contains creates something the first time.</summary>
+        private static bool HasWorld(PhysicsScene world)
         {
             for (int i = 0; i < Worlds.Count; i++)
             {
                 if (Worlds[i] == world)
                 {
-                    return;
+                    return true;
                 }
             }
 
-            Worlds.Add(world);
+            return false;
+        }
+
+        private static void AddWorld(PhysicsScene world)
+        {
+            if (!HasWorld(world))
+            {
+                Worlds.Add(world);
+            }
         }
 
         private static void StepWorld(PhysicsScene world, float deltaTime, bool isLast)
         {
             // Then a physics step follows, which needs a start and an end to interpolate.
-            bool isGivenToPhysics = isLast && Time.inFixedTimeStep;
+            bool isGivenToPhysics = isLast && PhysicsStepAhead.IsToCome(world);
+            MakeRoom();
             IsBusy = true;
 
             try
             {
                 tick++;
-                MovingPlatform.BeginTick();
+                MovingPlatform.BeginTick(Platforms, world);
                 Moving.Clear();
 
                 foreach (CharacterMover mover in Movers)
@@ -267,14 +326,44 @@ namespace ThanhDV.CharacterMovement
                 {
                     if (mover.IsThere)
                     {
-                        mover.EndTick();
+                        mover.EndTick(deltaTime);
                         mover.CommitPose(isLast, isGivenToPhysics);
+                    }
+                }
+
+                if (isLast && !isGivenToPhysics)
+                {
+                    // Otherwise what was written to the Transforms would go over the bodies later, when these have gone on in ticks that are not drawn.
+                    Physics.SyncTransforms();
+
+                    foreach (MovingPlatform platform in Platforms)
+                    {
+                        if (platform.World == world)
+                        {
+                            platform.WriteDrawnBody();
+                        }
+                    }
+
+                    foreach (CharacterMover mover in Moving)
+                    {
+                        if (mover.IsThere)
+                        {
+                            mover.WriteBody();
+                        }
+                    }
+                }
+
+                foreach (MovingPlatform platform in Platforms)
+                {
+                    if (platform.World == world)
+                    {
+                        platform.EndMove();
                     }
                 }
             }
             finally
             {
-                Surroundings.End();
+                Surroundings.Forget();
                 CharacterContacts.Forget();
                 MovingPlatform.EndTick();
                 IsBusy = false;

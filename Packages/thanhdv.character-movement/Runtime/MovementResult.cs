@@ -20,6 +20,15 @@ namespace ThanhDV.CharacterMovement
         public bool Jumped { get; internal set; }
 
         /// <summary>
+        /// It came down on the ground in this tick, or the ground came up to it, even if it has left that again. Not when it was put there. Like all of this it holds
+        /// for one tick only: read it in every FixedUpdate, as there may be several between two frames.
+        /// </summary>
+        public bool Landed { get; internal set; }
+
+        /// <summary>How fast it came down then, seen from that ground. Zero otherwise. For fall damage, sounds and the like.</summary>
+        public float LandingSpeed { get; internal set; }
+
+        /// <summary>
         /// No support, yet no way down either: the character hangs between faces that are all too steep, and cannot jump.
         /// Steering may free it. If it stays wedged, it is up to the game to help, for example with an impulse.
         /// </summary>

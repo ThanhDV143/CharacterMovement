@@ -7,7 +7,7 @@ namespace ThanhDV.CharacterMovement
     /// <summary>
     /// Moves a capsule through a physics scene. Only knows world-space vectors: no phases, and of platforms only what moves as one.
     /// </summary>
-    public sealed partial class KinematicMotor
+    internal sealed partial class KinematicMotor
     {
         /// <summary>Gap the motor aims for. Grazing a surface can shrink it to nothing, within rounding error.</summary>
         internal const float Skin = 0.005f;
@@ -35,6 +35,9 @@ namespace ThanhDV.CharacterMovement
         internal const float SpeedTolerance = 1e-3f;
 
         private const float GroundTolerance = 0.01f;
+
+        /// <summary>Two surfaces are at the same height up to this. More than the queries are out by.</summary>
+        private const float SameHeight = 1e-4f;
         private const float LedgeProbe = 0.01f;
 
         /// <summary>How far beside a contact to look at the face itself, and how close its normal must be: within 15 degrees.</summary>
@@ -69,6 +72,9 @@ namespace ThanhDV.CharacterMovement
         /// <summary>How close a bank must be, apart from the move itself, before the look ahead pays attention to it.</summary>
         private const float BankReach = 0.15f;
 
+        /// <summary>How far the rays go that look for banks, in radii.</summary>
+        private const float BankRayLength = 3.5f;
+
         private const float ObstructionTolerance = 0.01f;
 
         /// <summary>Slope, as a sine, from which on a trough leads down. Less may be rounding error.</summary>
@@ -96,9 +102,7 @@ namespace ThanhDV.CharacterMovement
         private const int MaxDepenetrationIterations = 4;
         private const int MaxAdvanceIterations = 8;
 
-        private static CapsuleCollider penetrationProbe;
-
-        private readonly PhysicsScene physicsScene;
+        private PhysicsScene physicsScene;
         private readonly float stepHeight;
         private readonly float minWalkableDot;
         private readonly float maxSlopeTangent;
@@ -113,9 +117,16 @@ namespace ThanhDV.CharacterMovement
         private readonly Bank[] banks = new Bank[8];
         private readonly FloorPoint[] route = new FloorPoint[16];
         private readonly FloorEdge[] edges = new FloorEdge[16];
-        private Collider[] overlaps = new Collider[16];
-        private RaycastHit[] hits = new RaycastHit[16];
-        private RaycastHit[] rayHits = new RaycastHit[16];
+
+        /// <summary>For so many things around a single character there is room before they are there.</summary>
+        private const int MaxFoundAhead = 4096;
+
+        // One character after the other uses these, so in a throng they do not have to grow for each of them.
+        private static Collider[] overlaps = new Collider[MaxFoundAhead];
+        private static Contact[] metAtOnce = new Contact[MaxFoundAhead];
+        private static RaycastHit[] hits = new RaycastHit[MaxFoundAhead];
+        private static RaycastHit[] rayHits = new RaycastHit[MaxFoundAhead];
+
         private int planeCount;
         private int bankCount;
         private int routeCount;
@@ -163,6 +174,37 @@ namespace ThanhDV.CharacterMovement
         /// <summary>How far the platform takes the character in this tick without its walk. Less than it goes itself where something is in the way.</summary>
         internal Vector3 WayOfCarry { get; private set; }
 
+        /// <summary>How far below it the ground is that it has found last. Less than zero when that is within its skin already, as at the edge of a step.</summary>
+        internal float WayToGround { get; private set; }
+
+        /// <summary>
+        /// What it stands on. That stays its ground for as long as it bears the character, whatever else there is at the same height: two
+        /// that go past each other would pull it to and fro otherwise.
+        /// </summary>
+        internal Collider StandsOn { get; set; }
+
+        /// <summary>And what it stood on when the tick began.</summary>
+        private Collider stoodOn;
+
+        /// <summary>
+        /// Before it is looked for what bears the character, at the start of a tick or between two. Nothing of what it stood on before that
+        /// counts any more: a state that is put back does not know it.
+        /// </summary>
+        internal void BeginOn(Collider support)
+        {
+            StandsOn = stoodOn = support;
+            isBearerKnown = false;
+        }
+
+        /// <summary>
+        /// Whose ground that is which it has found last. Only the speed of the ground and what is told of it come from this one. The way
+        /// over it goes by what the queries have met: at a crest another one there may have another slope.
+        /// </summary>
+        private Collider bearer;
+
+        /// <summary>What it stood on when that was found. Null while it has not been looked for here.</summary>
+        private Collider bearerFor;
+        private bool isBearerKnown;
         private Collider carrier;
 
         /// <summary>What has the same frame as the carrier moves along with the character. Null when the carrier has no rigidbody.</summary>
@@ -186,6 +228,7 @@ namespace ThanhDV.CharacterMovement
         private Vector3 snapped;
         private Vector3 settled;
         private Vector3 recovered;
+        private Collider touchedGround;
 
         public float Radius { get; }
         public float Height { get; private set; }
@@ -196,6 +239,9 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>Center of the round bottom. It keeps its distance to the ground when that tilts.</summary>
         internal Vector3 LowerCenter => Position - capOffset;
+
+        /// <summary>What has held the character up at any time of its last move, or null. It may have gone over the edge of it since.</summary>
+        internal Collider TouchedGround { get; private set; }
 
         /// <summary>
         /// The character's own collider, if it has one. The motor passes through it, through every collider on the same
@@ -236,6 +282,9 @@ namespace ThanhDV.CharacterMovement
             public float Distance;
             public Vector3 Point;
             public bool HasPoint;
+
+            /// <summary>How far that is within the skin already, straight up. Only told of what is below.</summary>
+            public float Within;
         }
 
         /// <summary>A face too steep to stand on. Gap is how far the skin of the capsule is away from it at the start of the look ahead.</summary>
@@ -374,6 +423,7 @@ namespace ThanhDV.CharacterMovement
             KeepsGround = !request.IgnoresGround;
             SetCarrier(request.Carrier);
             snapped = settled = recovered = Vector3.zero;
+            touchedGround = null;
             intoStep = Vector3.zero;
             HasLostPlace = false;
             ForgetContacts();
@@ -381,14 +431,19 @@ namespace ThanhDV.CharacterMovement
             bool caught = FindComingBy(request, deltaTime, false) ? !TryMoveAmongPlatforms(request, deltaTime) : !TryMoveAlong(request, deltaTime);
             bool crushed = !Depenetrate(Vector3.zero) || caught;
             PlaceContacts();
-            bool supported = FindGround(out Contact ground, out Vector3 supportNormal);
+            bool supported = FindGround(out _, out Vector3 supportNormal);
+            StandsOn = bearer;
 
             if (KeepsGround && supported && !IsLeavingGround(resolvedVelocity, supportNormal))
             {
                 resolvedVelocity = RemoveDownward(resolvedVelocity);
                 sideVelocity = RemoveDownward(sideVelocity);
                 fullVelocity = fullVelocity == Vector3.zero ? Vector3.zero : RemoveDownward(fullVelocity);
+                touchedGround = bearer;
             }
+
+            // Kept here, as others may still push the character aside in this tick.
+            TouchedGround = touchedGround;
 
             // Not while rising: the simulation still needs the planes of this move then.
             bool rising = Vector3.Dot(resolvedVelocity, Up) > SpeedTolerance;
@@ -398,7 +453,7 @@ namespace ThanhDV.CharacterMovement
                 ActualDisplacement = Position - start,
                 ResolvedVelocity = resolvedVelocity,
                 IntentBlocked = intentBlocked,
-                Support = supported ? ground.Collider : null,
+                Support = bearer,
                 SupportNormal = supported ? supportNormal : Up,
                 Wedged = !supported && !rising && !CanDescend(),
                 Crushed = crushed,
@@ -429,7 +484,7 @@ namespace ThanhDV.CharacterMovement
                 Depenetrate(Vector3.ProjectOnPlane(request.SelfVelocity * deltaTime, Up));
                 MoveSubstep(resolvedVelocity, Vector3.zero, deltaTime);
             }
-            else if (TryRideAlong(carry, request.CarrierTurn, deltaTime))
+            else if (TryRideAlong(carry, request.CarrierTurn, deltaTime, request.SelfVelocity.magnitude * deltaTime))
             {
                 carryRest += Sum(carry) - (Position - start);
                 Vector3 carried = Position;
@@ -532,7 +587,8 @@ namespace ThanhDV.CharacterMovement
         /// Where nothing is in the way of the carry, the character stays where it is on its platform. Then it is enough to move
         /// it along and to let it walk there, where the platform already is. Moves nothing when it returns false.
         /// </summary>
-        private bool TryRideAlong(Vector3[] carry, Vector3 turn, float deltaTime)
+        /// <param name="way">About how far it goes by itself in this tick.</param>
+        private bool TryRideAlong(Vector3[] carry, Vector3 turn, float deltaTime, float way)
         {
             Vector3 start = Position;
 
@@ -548,6 +604,11 @@ namespace ThanhDV.CharacterMovement
             }
 
             Position += Sum(carry) + carryRest;
+
+            if (!isRoomKnown)
+            {
+                LookAround(way);
+            }
 
             if (FindGround(out _, out groundNormal))
             {
@@ -595,6 +656,7 @@ namespace ThanhDV.CharacterMovement
             }
 
             Position = start;
+            isRoomKnown = isRoomOpen = false;
             return false;
         }
 
@@ -942,7 +1004,7 @@ namespace ThanhDV.CharacterMovement
                     StandUpright();
                     float needed = depth > before + PlaneTolerance ? (depth - before) / share : 0f;
 
-                    if (needed > push)
+                    if (needed > push || (push > 0f && needed.Equals(push) && Compare(into, pushNormal) < 0))
                     {
                         push = needed;
                         pushNormal = into;
@@ -1394,7 +1456,7 @@ namespace ThanhDV.CharacterMovement
                 SetCarrier(carriedBy);
                 resolvedVelocity = Vector3.zero;
 
-                if (!TryRideAlong(carry, turn, deltaTime))
+                if (!TryRideAlong(carry, turn, deltaTime, speed * deltaTime))
                 {
                     MoveInSameTick(new MovementRequest { CarryDisplacements = carry, Carrier = carriedBy, CarrierTurn = turn }, deltaTime);
                 }
@@ -1407,18 +1469,18 @@ namespace ThanhDV.CharacterMovement
             WayOfCarry = Position - start;
 
             MovingPlatform platform = carry is not { Length: > 0 } ? MovingPlatform.Find(carriedBy) : null;
-            bool isPut = takesOff && platform is { Moves: true, LeavesRiders: true };
+            bool isPut = takesOff && platform is { Moves: true, LeavesRiders: true } && IsSolid(carriedBy);
 
             if (isPut)
             {
                 // Anything else there is far from where the character is.
                 SetFrameFilter(FrameFilter.AllButOne, platform.Frame);
-                bool isFound = FindGroundAtEnd(start + platform.ToEnd(LowerCenter) - LowerCenter, platform.Turn, out Contact ground, out normal);
+                bool isFound = FindGroundAtEnd(start + platform.ToEnd(LowerCenter) - LowerCenter, platform.Turn, out _, out normal);
                 SetFrameFilter(FrameFilter.None);
 
                 if (isFound)
                 {
-                    return ground.Collider;
+                    return bearer;
                 }
             }
 
@@ -1438,7 +1500,52 @@ namespace ThanhDV.CharacterMovement
             return support;
         }
 
-        internal PhysicsScene World => physicsScene;
+        /// <summary>What of a platform it would stand on at the end of this tick, had that taken it along. Null for nothing.</summary>
+        /// <param name="before">How far above its ground it was. What is at another height does not count.</param>
+        internal Collider FindGroundOn(MovingPlatform platform, float before, float tolerance)
+        {
+            BeginOn(null);
+            SetFrameFilter(FrameFilter.AllButOwn, platform);
+            Vector3 here = Position;
+            Position += (platform.Moves ? platform.ToEnd(LowerCenter) - LowerCenter : Vector3.zero) + LeanOver(platform.Moves ? platform.Turn : Vector3.zero);
+            Collider found = FindGround(out _, out _) ? bearer : null;
+            found = found is not null && Mathf.Abs(WayToGround - before) <= tolerance ? found : null;
+            Position = here;
+            StandUpright();
+            SetFrameFilter(FrameFilter.None);
+            return found;
+        }
+
+        /// <summary>
+        /// Whether a part of a platform is still where it bore the character when the last tick was over. Somebody may have moved it within
+        /// the platform. All of them stand at the end of their way already, so that is where it is looked for.
+        /// </summary>
+        internal bool IsStillAt(Collider part, MovingPlatform platform)
+        {
+            Vector3 center = platform.Moves ? platform.ToEnd(LowerCenter) : LowerCenter;
+            int count = physicsScene.OverlapSphere(center, Radius + Skin + GroundTolerance + ContactMargin, overlaps, collisionMask, QueryTriggerInteraction.Ignore);
+
+            for (int i = 0; i < count; i++)
+            {
+                if (ReferenceEquals(overlaps[i], part))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Where it looks around. Only while it stands on nothing.</summary>
+        internal PhysicsScene World
+        {
+            get => physicsScene;
+            set
+            {
+                physicsScene = value;
+                ForgetPlace();
+            }
+        }
 
         internal bool IsInSameWorld(KinematicMotor other)
         {
@@ -1448,6 +1555,13 @@ namespace ThanhDV.CharacterMovement
         internal bool Sees(int layer)
         {
             return (collisionMask & (1 << layer)) != 0;
+        }
+
+        /// <summary>Whether that can still be ground for it, wherever it is.</summary>
+        internal bool IsSolid(Collider ground)
+        {
+            return ground != null && ground.enabled && !ground.isTrigger && ground.gameObject.activeInHierarchy && Sees(ground.gameObject.layer)
+                && (OwnCollider == null || !IsNeverMet(ground));
         }
 
         /// <summary>Moves the character aside, after its own move and as far as the world lets it. Returns what it stands on then.</summary>
@@ -1558,15 +1672,25 @@ namespace ThanhDV.CharacterMovement
         }
 
         /// <summary>After the character was put somewhere else.</summary>
-        internal Collider FindSupportHere(out Vector3 normal)
+        /// <param name="platform">Only the parts of this one, if there is one.</param>
+        internal Collider FindSupportHere(out Vector3 normal, MovingPlatform platform = null)
         {
             ForgetPlace();
-            return FindSupport(out normal);
+
+            if (platform is null)
+            {
+                return FindSupport(out normal);
+            }
+
+            SetFrameFilter(FrameFilter.AllButOwn, platform);
+            Collider found = FindSupport(out normal);
+            SetFrameFilter(FrameFilter.None);
+            return found;
         }
 
         private Collider FindSupport(out Vector3 normal)
         {
-            return FindGround(out Contact ground, out normal) ? ground.Collider : null;
+            return FindGround(out _, out normal) ? bearer : null;
         }
 
         private static Vector3 Sum(Vector3[] displacements)
@@ -1598,6 +1722,7 @@ namespace ThanhDV.CharacterMovement
 
             if (grounded)
             {
+                touchedGround = bearer;
                 groundOffset = GetGroundOffset(standing);
                 ApplyGroundContact();
                 velocity = RemoveDownward(velocity);
@@ -1808,6 +1933,7 @@ namespace ThanhDV.CharacterMovement
                     Position -= Up * ground.Distance;
                     snapped -= Up * ground.Distance;
                     ground.Distance = 0f;
+
                     KnowGround(true, true, ground, snapNormal);
                     groundNormal = snapNormal;
                     ApplyGroundContact();
@@ -1818,13 +1944,13 @@ namespace ThanhDV.CharacterMovement
                     Position -= Up * blocker.Distance;
                     blocker.Distance = 0f;
 
-                    if (TrySettle(blocker, out Vector3 landed, out snapNormal, out Vector3 bankNormal, out _))
+                    if (TrySettle(blocker, out Vector3 landed, out snapNormal, out _))
                     {
                         Position = landed;
                         settled += landed - before;
                         groundNormal = snapNormal;
                         AddContact(blocker);
-                        intentBlocked |= IsInTheWayOfIntent(FlattenObstruction(bankNormal));
+                        intentBlocked |= IsInTheWayOfIntent(FlattenObstruction(blocker.Normal));
                         ApplyGroundContact();
                     }
                     else
@@ -1958,7 +2084,7 @@ namespace ThanhDV.CharacterMovement
                 start += direction * (FindContact(start, direction, carried, out Contact inTheWay) ? inTheWay.Distance : carried);
             }
 
-            if (IsOnOpenFloor(start, tick, ground))
+            if (!MayMeetBank(start) || IsOnOpenFloor(start, tick, ground))
             {
                 return false;
             }
@@ -2053,7 +2179,7 @@ namespace ThanhDV.CharacterMovement
 
         private void FindBanks(Vector3 center, Vector3 origin, Vector3 direction)
         {
-            int count = CastRay(origin, direction, Radius * 3.5f);
+            int count = CastRay(origin, direction, Radius * BankRayLength);
 
             for (int i = 0; i < count; i++)
             {
@@ -2710,6 +2836,11 @@ namespace ThanhDV.CharacterMovement
 
         private int CastRay(Vector3 origin, Vector3 direction, float distance)
         {
+            if (!MayTouch(origin, origin, 0f, direction * distance))
+            {
+                return 0;
+            }
+
             int count = physicsScene.Raycast(origin, direction, rayHits, distance, collisionMask, QueryTriggerInteraction.Ignore);
 
             while (count == rayHits.Length)
@@ -2718,36 +2849,115 @@ namespace ThanhDV.CharacterMovement
                 count = physicsScene.Raycast(origin, direction, rayHits, distance, collisionMask, QueryTriggerInteraction.Ignore);
             }
 
+            PutInOrder(rayHits, count);
             return count;
         }
 
         private bool TryFindNearestRay(Vector3 origin, Vector3 direction, float distance, out RaycastHit nearest)
         {
-            if (!physicsScene.Raycast(origin, direction, out nearest, distance, collisionMask, QueryTriggerInteraction.Ignore))
-            {
-                return false;
-            }
-
-            if (!IsIgnored(nearest.collider))
-            {
-                return true;
-            }
-
-            // Something that does not count hides what is behind it.
-            nearest = default;
-            bool found = false;
             int count = CastRay(origin, direction, distance);
 
             for (int i = 0; i < count; i++)
             {
-                if ((!found || rayHits[i].distance < nearest.distance) && !IsIgnored(rayHits[i].collider))
+                if (!IsIgnored(rayHits[i].collider))
                 {
                     nearest = rayHits[i];
-                    found = true;
+                    return true;
                 }
             }
 
-            return found;
+            nearest = default;
+            return false;
+        }
+
+        /// <summary>
+        /// The nearest one first. PhysX lists them in an order that depends on what has happened before, so without this it could matter
+        /// which of two that are just as far was there first.
+        /// </summary>
+        private static void PutInOrder(RaycastHit[] found, int count)
+        {
+            for (int i = 1; i < count; i++)
+            {
+                RaycastHit hit = found[i];
+                int at = i;
+
+                for (; at > 0 && IsBefore(hit, found[at - 1]); at--)
+                {
+                    found[at] = found[at - 1];
+                }
+
+                found[at] = hit;
+            }
+        }
+
+        private static bool IsBefore(in RaycastHit a, in RaycastHit b)
+        {
+            if (!a.distance.Equals(b.distance))
+            {
+                return a.distance < b.distance;
+            }
+
+            int order = Compare(a.normal, b.normal);
+            order = order != 0 ? order : Compare(a.point, b.point);
+            return order != 0 ? order < 0 : ComesFirst(a.collider, b.collider);
+        }
+
+        internal static int Compare(Vector3 p, Vector3 q)
+        {
+            return !p.x.Equals(q.x) ? p.x.CompareTo(q.x) : !p.y.Equals(q.y) ? p.y.CompareTo(q.y) : p.z.CompareTo(q.z);
+        }
+
+        /// <summary>
+        /// Of two that feel the same. On which of them the character stands still matters: rather on a platform. Only two in the same place go by
+        /// when they were made.
+        /// </summary>
+        private static bool ComesFirst(Collider a, Collider b)
+        {
+            MovingPlatform platform = MovingPlatform.Find(a);
+            MovingPlatform other = MovingPlatform.Find(b);
+
+            if (platform != other)
+            {
+                int order = platform == null ? 1 : other == null ? -1 : platform.CompareTo(other);
+
+                if (order != 0)
+                {
+                    return order < 0;
+                }
+            }
+
+            GetPhysicsPose(a, out Vector3 position, out Quaternion rotation, out Vector3 scale);
+            GetPhysicsPose(b, out Vector3 otherPosition, out Quaternion otherRotation, out Vector3 otherScale);
+            int byPlace = Compare(position, otherPosition);
+            byPlace = byPlace != 0 ? byPlace : Compare(rotation * Vector3.right, otherRotation * Vector3.right);
+            byPlace = byPlace != 0 ? byPlace : Compare(rotation * Vector3.up, otherRotation * Vector3.up);
+            byPlace = byPlace != 0 ? byPlace : Compare(scale, otherScale);
+            byPlace = byPlace != 0 ? byPlace : CompareShapes(a, b);
+            return byPlace != 0 ? byPlace < 0 : a.GetInstanceID() < b.GetInstanceID();
+        }
+
+        /// <summary>By what they are built like. Not by their bounds: those hang in the last digits on how the body has turned before.</summary>
+        private static int CompareShapes(Collider a, Collider b)
+        {
+            GetShape(a, out int kind, out Vector3 center, out Vector3 size, out Vector3 more);
+            GetShape(b, out int otherKind, out Vector3 otherCenter, out Vector3 otherSize, out Vector3 otherMore);
+            int order = kind.CompareTo(otherKind);
+            order = order != 0 ? order : Compare(center, otherCenter);
+            order = order != 0 ? order : Compare(size, otherSize);
+            order = order != 0 ? order : Compare(more, otherMore);
+            return order != 0 || a is not MeshCollider first || b is not MeshCollider second ? order : MeshContent.Compare(first.sharedMesh, second.sharedMesh);
+        }
+
+        private static void GetShape(Collider other, out int kind, out Vector3 center, out Vector3 size, out Vector3 more)
+        {
+            (kind, center, size, more) = other switch
+            {
+                BoxCollider box => (0, box.center, box.size, Vector3.zero),
+                SphereCollider sphere => (1, sphere.center, sphere.radius * Vector3.one, Vector3.zero),
+                CapsuleCollider capsule => (2, capsule.center, new Vector3(capsule.radius, capsule.height, capsule.direction), Vector3.zero),
+                MeshCollider { sharedMesh: { } mesh } own when mesh != null => (3, mesh.bounds.center, mesh.bounds.size, new Vector3(mesh.vertexCount, own.convex ? 1f : 0f, 0f)),
+                _ => (4, Vector3.zero, other.bounds.size, Vector3.zero),
+            };
         }
 
         /// <summary>
@@ -2833,23 +3043,23 @@ namespace ThanhDV.CharacterMovement
                 Distance = Mathf.Max(0f, hit.distance - gap / approach),
                 Point = hit.point,
                 HasPoint = true,
+                Within = Mathf.Max(0f, gap / approach - hit.distance),
             };
         }
 
-        /// <summary>Slides down along the steep faces in the way, as gravity would, to reach walkable ground within that drop.</summary>
-        private bool TryDescendAlongObstructions(float maxDrop, in Contact initialBlocker, out Vector3 landed, out Vector3 normal, out Vector3 firstBank, out Collider support)
+        /// <summary>Slides down along the steep faces in the way, as gravity would, to reach walkable ground that is no lower than what counts as touching.</summary>
+        private bool TryDescendAlongObstructions(in Contact initialBlocker, out Vector3 landed, out Vector3 normal, out Collider support)
         {
             support = null;
             landed = Position;
             normal = Up;
             Vector3 candidate = Position - Up * initialBlocker.Distance;
             float startHeight = Vector3.Dot(Position, Up);
-            firstBank = initialBlocker.Normal;
             snapPlanes[0] = initialBlocker.Normal;
 
             for (int count = 1; TryGetDescentDirection(count, out Vector3 direction);)
             {
-                float remainingDrop = maxDrop - (startHeight - Vector3.Dot(candidate, Up));
+                float remainingDrop = GroundTolerance - (startHeight - Vector3.Dot(candidate, Up));
 
                 if (remainingDrop <= MinMove
                     || !FindContactWithSkin(candidate, direction, remainingDrop / -Vector3.Dot(direction, Up), 40f * Skin, out Contact contact))
@@ -2859,7 +3069,7 @@ namespace ThanhDV.CharacterMovement
 
                 candidate += direction * contact.Distance;
 
-                if (startHeight - Vector3.Dot(candidate, Up) > maxDrop + ContactMargin)
+                if (startHeight - Vector3.Dot(candidate, Up) > GroundTolerance + ContactMargin)
                 {
                     return false;
                 }
@@ -2878,7 +3088,7 @@ namespace ThanhDV.CharacterMovement
                 {
                     Vector3 settled = candidate - Up * beside.Distance;
 
-                    if (startHeight - Vector3.Dot(settled, Up) <= maxDrop + ContactMargin)
+                    if (startHeight - Vector3.Dot(settled, Up) <= GroundTolerance + ContactMargin)
                     {
                         landed = settled;
                         normal = besideNormal;
@@ -2930,6 +3140,7 @@ namespace ThanhDV.CharacterMovement
             }
 
             grounded = true;
+            touchedGround = contact.Collider;
             hasGroundLeft = false;
             groundNormal = normal;
             groundOffset = GetGroundOffset(contact);
@@ -3471,6 +3682,8 @@ namespace ThanhDV.CharacterMovement
             {
                 contact = knownGround;
                 normal = knownNormal;
+                WayToGround = contact.Distance - contact.Within;
+                FindBearer(knownSupport, contact);
                 return knownSupport;
             }
 
@@ -3480,12 +3693,115 @@ namespace ThanhDV.CharacterMovement
             if (!supported)
             {
                 contact = default;
-                supported = TrySettle(blocker, out _, out normal, out _, out contact.Collider);
+                supported = TrySettle(blocker, out _, out normal, out contact.Collider);
                 contact.Normal = normal;
             }
 
+            WayToGround = contact.Distance - contact.Within;
             KnowGround(supported, isMet, contact, normal);
+            FindBearer(supported, contact);
             return supported;
+        }
+
+        private void FindBearer(bool supported, in Contact ground)
+        {
+            if (!supported || ReferenceEquals(ground.Collider, StandsOn))
+            {
+                bearer = supported ? StandsOn : null;
+                isBearerKnown = false;
+            }
+            else if (!isBearerKnown || !ReferenceEquals(bearerFor, StandsOn))
+            {
+                bearer = GetBearer(ground);
+                bearerFor = StandsOn;
+                isBearerKnown = isGroundKnown;
+            }
+        }
+
+        /// <summary>
+        /// Of all the ground at the same height as the highest one: what it has stood on, or else another part of the same platform, or else the
+        /// same of what it stood on when the tick began, or else the one that comes first by where it is. The queries tell of one or the other,
+        /// whichever rounding makes a little nearer.
+        /// </summary>
+        private Collider GetBearer(in Contact ground)
+        {
+            int count = Cast(Position + Up * Skin, -Up, GroundTolerance + 2f * Skin, Skin - ContactMargin);
+            int others = 0;
+
+            for (int i = 0; i < count; i++)
+            {
+                others += IsIgnored(hits[i].collider) || ReferenceEquals(hits[i].collider, ground.Collider) ? 0 : 1;
+            }
+
+            if (others == 0)
+            {
+                return ground.Collider;
+            }
+
+            float height = ground.Distance;
+
+            // First how high the highest is, as what is at the same height as that must not depend on which one comes first here.
+            for (int i = 0; i < count; i++)
+            {
+                if (TryMeasureGround(hits[i], out _, out float down))
+                {
+                    height = Mathf.Min(height, down);
+                }
+            }
+
+            Component owner = MovingPlatform.GetOwner(StandsOn);
+            Component ownerBefore = MovingPlatform.GetOwner(stoodOn);
+            Collider best = null;
+            int bestRank = -1;
+
+            for (int i = 0; i < count; i++)
+            {
+                if (!TryMeasureGround(hits[i], out Collider found, out float down) || down > height + SameHeight)
+                {
+                    continue;
+                }
+
+                Component ownerOfFound = MovingPlatform.GetOwner(found);
+                int rank = ReferenceEquals(found, StandsOn) ? 4 : ownerOfFound is not null && ReferenceEquals(ownerOfFound, owner) ? 3
+                    : ReferenceEquals(found, stoodOn) ? 2 : ownerOfFound is not null && ReferenceEquals(ownerOfFound, ownerBefore) ? 1 : 0;
+
+                if (rank > bestRank || (rank == bestRank && ComesFirst(found, best)))
+                {
+                    (best, bestRank) = (found, rank);
+                }
+            }
+
+            return best is not null ? best : ground.Collider;
+        }
+
+        /// <param name="down">How far it is to it. Not cut off at zero: what is a little higher bears the character alone.</param>
+        private bool TryMeasureGround(in RaycastHit hit, out Collider ground, out float down)
+        {
+            ground = null;
+            Contact contact;
+            down = 0f;
+
+            if (IsIgnored(hit.collider))
+            {
+                return false;
+            }
+
+            if (hit.distance > 0f)
+            {
+                down = hit.distance - Skin - ContactMargin / Mathf.Max(Vector3.Dot(hit.normal, Up), PlaneTolerance);
+                contact = new Contact { Collider = hit.collider, Normal = hit.normal, Distance = Mathf.Max(0f, down), Point = hit.point, HasPoint = true };
+            }
+            else if (TryMeasureWayDownAt(Position, hit.collider, GroundTolerance, out contact) && contact.Collider != null)
+            {
+                down = contact.Distance;
+            }
+            else
+            {
+                return false;
+            }
+
+            ground = contact.Collider;
+            return IsGroundAt(Position, ref contact, out _);
         }
 
         /// <summary>What the character stands on next to the platform at the end of its way, told as if that were here.</summary>
@@ -3506,6 +3822,7 @@ namespace ThanhDV.CharacterMovement
         {
             // Only with everything that is there.
             isGroundKnown = carrierFilter == CarrierFilter.None && frameFilter == FrameFilter.None;
+            isBearerKnown = false;
             knownSupport = supported;
             isKnownGroundMet = isMet;
             knownPlace = Position;
@@ -3517,11 +3834,10 @@ namespace ThanhDV.CharacterMovement
         /// A steep face may hold the capsule up a little. That counts as standing only where it can slide down to the ground, and
         /// then the snap takes it there at once. So the way must not lead far aside: that has to stay invisible.
         /// </summary>
-        private bool TrySettle(in Contact blocker, out Vector3 landed, out Vector3 normal, out Vector3 bankNormal, out Collider support)
+        private bool TrySettle(in Contact blocker, out Vector3 landed, out Vector3 normal, out Collider support)
         {
             landed = Position;
             normal = Up;
-            bankNormal = Vector3.zero;
             support = null;
 
             if (blocker.Collider == null || !IsSteepBank(blocker.Normal))
@@ -3529,20 +3845,19 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            return (TryDescendAlongObstructions(GroundTolerance, blocker, out landed, out normal, out bankNormal, out support)
+            return (TryDescendAlongObstructions(blocker, out landed, out normal, out support)
                     && Vector3.ProjectOnPlane(landed - Position, Up).sqrMagnitude <= GroundTolerance * GroundTolerance)
-                || TryPressDown(blocker, out landed, out normal, out bankNormal, out support);
+                || TryPressDown(out landed, out normal, out support);
         }
 
         /// <summary>
         /// Straight down, where only the skin rests on the steep faces: between several of them, or where the way along them leads
         /// too far aside. They may take up some of the skin, as long as the bare capsule stays free of them.
         /// </summary>
-        private bool TryPressDown(in Contact blocker, out Vector3 landed, out Vector3 normal, out Vector3 bankNormal, out Collider support)
+        private bool TryPressDown(out Vector3 landed, out Vector3 normal, out Collider support)
         {
             landed = Position;
             normal = Up;
-            bankNormal = blocker.Normal;
             support = null;
             Vector3 center = Position - capOffset;
             float reach = Radius + Skin;
@@ -3757,13 +4072,15 @@ namespace ThanhDV.CharacterMovement
                 if (hit.distance > 0f)
                 {
                     float approach = Mathf.Max(Vector3.Dot(hit.normal, Up), PlaneTolerance);
+                    float down = hit.distance - Skin - (Skin - margin) / approach;
                     candidate = new Contact
                     {
                         Collider = hit.collider,
                         Normal = hit.normal,
-                        Distance = Mathf.Max(0f, hit.distance - Skin - (Skin - margin) / approach),
+                        Distance = Mathf.Max(0f, down),
                         Point = hit.point,
                         HasPoint = true,
+                        Within = Mathf.Max(0f, -down),
                     };
                 }
                 else if (!TryMeasureWayDownAt(probePos, hit.collider, distance, out candidate))
@@ -3815,13 +4132,22 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            GetPhysicsPose(other, out Vector3 otherPosition, out Quaternion otherRotation);
+            Collider same = PenetrationProbe.GetSame(physicsScene, other, out Vector3 otherPosition, out Quaternion otherRotation);
+            bool isKnown = TryMeasureWayDownAt(probePos, other, same, otherPosition, otherRotation, distance, out contact);
+            PenetrationProbe.PutAway(other, same);
+            return isKnown;
+        }
+
+        /// <param name="same">Has the same shape at that pose.</param>
+        private bool TryMeasureWayDownAt(Vector3 probePos, Collider other, Collider same, Vector3 otherPosition, Quaternion otherRotation, float distance, out Contact contact)
+        {
+            contact = default;
             float travelled = 0f;
 
             for (int i = 0; i < MaxAdvanceIterations; i++)
             {
                 Vector3 center = probePos - capOffset - Up * travelled;
-                Vector3 point = Physics.ClosestPoint(center, other, otherPosition, otherRotation);
+                Vector3 point = Physics.ClosestPoint(center, same, otherPosition, otherRotation);
                 Vector3 away = center - point;
 
                 // The center is inside.
@@ -3842,7 +4168,7 @@ namespace ThanhDV.CharacterMovement
 
                 if (gap <= PlaneTolerance)
                 {
-                    contact = new Contact { Collider = other, Normal = normal, Distance = travelled, Point = point, HasPoint = true };
+                    contact = new Contact { Collider = other, Normal = normal, Distance = travelled, Point = point, HasPoint = true, Within = i == 0 ? Mathf.Max(0f, -gap / approach) : 0f };
                     return true;
                 }
 
@@ -4069,7 +4395,7 @@ namespace ThanhDV.CharacterMovement
 
                 float dot = Vector3.Dot(direction, normal);
 
-                if (dot < mostOpposed)
+                if (dot < mostOpposed || (dot.Equals(mostOpposed) && contact.Collider != null && ComesFirst(normal, overlaps[i], contact)))
                 {
                     mostOpposed = dot;
                     contact.Collider = overlaps[i];
@@ -4232,17 +4558,22 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            Rigidbody body = other.attachedRigidbody;
-
-            if (other == OwnCollider
-                || (body != null && (body == OwnCollider.attachedRigidbody || (LeavesMoversAside && MovementRunner.IsMover(body))))
-                || Physics.GetIgnoreCollision(OwnCollider, other))
+            if (IsNeverMet(other))
             {
                 return true;
             }
 
             lastCounted = other;
             return false;
+        }
+
+        /// <summary>Its own colliders, those of other characters where they are left aside, and what it shall ignore.</summary>
+        private bool IsNeverMet(Collider other)
+        {
+            Rigidbody body = other.attachedRigidbody;
+            return other == OwnCollider
+                || (body != null && (body == OwnCollider.attachedRigidbody || (LeavesMoversAside && MovementRunner.IsMover(body))))
+                || Physics.GetIgnoreCollision(OwnCollider, other);
         }
 
         private bool IsLeftOut(Collider other)
@@ -4263,13 +4594,20 @@ namespace ThanhDV.CharacterMovement
 
         private int Cast(Vector3 lower, Vector3 upper, float radius, Vector3 direction, float distance)
         {
+            if (!MayTouch(lower, upper, radius, direction * distance))
+            {
+                return 0;
+            }
+
             while (true)
             {
                 int count = physicsScene.CapsuleCast(lower, upper, radius, direction, hits, distance, collisionMask, QueryTriggerInteraction.Ignore);
 
                 if (count < hits.Length)
                 {
-                    return LeavesMoversAside ? LeaveOutMovers(count) : count;
+                    count = LeavesMoversAside ? LeaveOutMovers(count) : count;
+                    PutInOrder(hits, count);
+                    return count;
                 }
 
                 hits = new RaycastHit[hits.Length * 2];
@@ -4335,17 +4673,32 @@ namespace ThanhDV.CharacterMovement
                 bool isFree = margin >= ContactMargin;
                 isInside = false;
                 int count = Overlap(Position, margin);
+                int met = 0;
 
                 for (int i = 0; i < count; i++)
                 {
-                    if (!ComputePenetration(Position, overlaps[i], margin, out Vector3 normal, out float depth))
+                    if (!ComputePenetration(Position, overlaps[i], margin, out Vector3 way, out float deep))
                     {
                         // Inside a mesh, PhysX may find the overlap but no way out of it. For a convex one the overlap is wrong.
                         isInside |= !IsConvex(overlaps[i]) && !IsIgnored(overlaps[i]);
                         continue;
                     }
 
-                    isFree = false;
+                    AddMet(met++, new Contact { Collider = overlaps[i], Normal = way, Distance = deep });
+                }
+
+                isFree &= met == 0;
+
+                // Each push changes how deep it is in the others, so the result depends on which one comes first.
+                for (int i = 0; i < met; i++)
+                {
+                    (Collider other, Vector3 normal, float depth) = (metAtOnce[i].Collider, metAtOnce[i].Normal, metAtOnce[i].Distance);
+
+                    if (moved && !ComputePenetration(Position, other, margin, out normal, out depth))
+                    {
+                        isInside |= !IsConvex(other);
+                        continue;
+                    }
 
                     // The move is not expected to clear what these pushes add: between two surfaces, each push would
                     // then press the character further into the other one.
@@ -4356,7 +4709,7 @@ namespace ThanhDV.CharacterMovement
                     if (push > PlaneTolerance)
                     {
                         Position += normal * push;
-                        AddContact(new Contact { Collider = overlaps[i], Normal = normal });
+                        AddContact(new Contact { Collider = other, Normal = normal });
                         moved = true;
                     }
                 }
@@ -4390,6 +4743,11 @@ namespace ThanhDV.CharacterMovement
 
         private int Overlap(Vector3 lower, Vector3 upper, float radius)
         {
+            if (!MayTouch(lower, upper, radius, Vector3.zero))
+            {
+                return 0;
+            }
+
             while (true)
             {
                 int count = physicsScene.OverlapCapsule(lower, upper, radius, overlaps, collisionMask, QueryTriggerInteraction.Ignore);
@@ -4415,57 +4773,110 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            CapsuleCollider probe = GetPenetrationProbe();
+            CapsuleCollider probe = PenetrationProbe.Get(physicsScene, other);
             probe.radius = Radius + margin;
             probe.height = Height + 2f * margin;
 
             // Always reports false for a disabled collider. Enabled only for this call, so no query can ever see it.
             probe.enabled = true;
-            GetPhysicsPose(other, out Vector3 otherPosition, out Quaternion otherRotation);
-            bool penetrates = Physics.ComputePenetration(probe, position, rotation, other, otherPosition, otherRotation, out normal, out depth);
+            Collider same = PenetrationProbe.GetSame(physicsScene, other, out Vector3 otherPosition, out Quaternion otherRotation);
+            bool penetrates = Physics.ComputePenetration(probe, position, rotation, same, otherPosition, otherRotation, out normal, out depth);
             probe.enabled = false;
+            PenetrationProbe.PutAway(other, same);
             depth -= margin;
             return penetrates;
         }
 
-        /// <summary>Where the queries see the collider. The transform of a body that moved in this tick is still behind.</summary>
-        private static void GetPhysicsPose(Collider other, out Vector3 position, out Quaternion rotation)
+        /// <summary>The deepest one first. PhysX lists them in an order that depends on what has happened before.</summary>
+        private void AddMet(int count, in Contact contact)
         {
-            position = other.transform.position;
-            rotation = other.transform.rotation;
-            Rigidbody body = other.attachedRigidbody;
-
-            if (body != null)
+            if (count == metAtOnce.Length)
             {
-                Quaternion turn = body.rotation * Quaternion.Inverse(body.transform.rotation);
-                position = body.position + turn * (position - body.transform.position);
-                rotation = turn * rotation;
+                Array.Resize(ref metAtOnce, 2 * count);
             }
+
+            int i = count;
+
+            for (; i > 0 && IsBefore(contact, metAtOnce[i - 1]); i--)
+            {
+                metAtOnce[i] = metAtOnce[i - 1];
+            }
+
+            metAtOnce[i] = contact;
         }
 
-        /// <summary>ComputePenetration needs a collider instance. One capsule serves every motor.</summary>
-        private static CapsuleCollider GetPenetrationProbe()
+        private static bool IsBefore(in Contact a, in Contact b)
         {
-            if (penetrationProbe == null)
+            return a.Distance.Equals(b.Distance) ? ComesFirst(a.Normal, a.Collider, b) : a.Distance > b.Distance;
+        }
+
+        /// <summary>Of two that are the same otherwise. Which of two platforms it is matters even if both feel the same.</summary>
+        private static bool ComesFirst(Vector3 normal, Collider collider, in Contact other)
+        {
+            int order = Compare(normal, other.Normal);
+            return order != 0 ? order < 0 : ComesFirst(collider, other.Collider);
+        }
+
+        /// <summary>
+        /// Where the queries see the collider. The transform of a body is behind, or on its way between two ticks: how far depends on
+        /// the frame rate, and by that much its rounding errors would differ. So this goes by where the parts are within the body.
+        /// </summary>
+        /// <param name="scale">Of the collider in the world, along its own axes.</param>
+        /// <returns>Whether that is what Unity makes of it as well: not with stretched or mirrored parents.</returns>
+        internal static bool GetPhysicsPose(Collider other, out Vector3 position, out Quaternion rotation, out Vector3 scale)
+        {
+            Transform place = other.transform;
+            Rigidbody body = other.attachedRigidbody;
+
+            if (body == null)
             {
-                GameObject go = new("KinematicMotor.PenetrationProbe");
-
-                if (Application.isPlaying)
-                {
-                    // Not HideAndDontSave: that would outlive play mode and leak one probe per domain reload.
-                    go.hideFlags = HideFlags.HideInHierarchy;
-                    UnityEngine.Object.DontDestroyOnLoad(go);
-                }
-                else
-                {
-                    go.hideFlags = HideFlags.HideAndDontSave;
-                }
-
-                penetrationProbe = go.AddComponent<CapsuleCollider>();
-                penetrationProbe.enabled = false;
+                position = place.position;
+                rotation = place.rotation;
+                scale = place.lossyScale;
+                return false;
             }
 
-            return penetrationProbe;
+            Transform root = body.transform;
+            Vector3 within = Vector3.zero;
+            Quaternion turn = Quaternion.identity;
+            bool isPlain = true;
+            scale = Vector3.one;
+
+            for (Transform part = place; isPlain && !ReferenceEquals(part, root); part = part.parent)
+            {
+                Vector3 own = part.localScale;
+                isPlain = own is { x: > 0f, y: > 0f, z: > 0f } && (IsUniform(own) || ReferenceEquals(part, place));
+                within = part.localPosition + part.localRotation * Vector3.Scale(own, within);
+                turn = part.localRotation * turn;
+                scale = Vector3.Scale(scale, own);
+            }
+
+            for (Transform part = root; isPlain && part is not null && part != null; part = part.parent)
+            {
+                Vector3 own = part.localScale;
+                isPlain = own is { x: > 0f, y: > 0f, z: > 0f } && (IsUniform(own) || (ReferenceEquals(part, root) && ReferenceEquals(place, root)));
+                within = Vector3.Scale(own, within);
+                scale = Vector3.Scale(scale, own);
+            }
+
+            if (isPlain)
+            {
+                position = body.position + body.rotation * within;
+                rotation = body.rotation * turn;
+                return true;
+            }
+
+            // Stretched or mirrored parents: only Unity knows what it makes of these.
+            Quaternion behind = body.rotation * Quaternion.Inverse(root.rotation);
+            position = body.position + behind * (place.position - root.position);
+            rotation = behind * place.rotation;
+            scale = place.lossyScale;
+            return false;
+        }
+
+        private static bool IsUniform(Vector3 scale)
+        {
+            return scale.x.Equals(scale.y) && scale.y.Equals(scale.z);
         }
     }
 }

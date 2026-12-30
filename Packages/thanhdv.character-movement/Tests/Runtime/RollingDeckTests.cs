@@ -22,7 +22,6 @@ namespace ThanhDV.CharacterMovement.Tests
         private static readonly string[] Kinds = { "beside a wall", "into a wall", "along a wall", "corridor", "rail", "step", "ramp", "bank", "gentle bank", "below a beam" };
         private static readonly Vector3 PostSize = new(0.2f, 3f, 0.2f);
         private readonly List<GameObject> created = new();
-        private float oldDeltaTime;
 
         /// <summary>What is up, and whether the characters keep their feet to the deck instead.</summary>
         private Quaternion world;
@@ -77,7 +76,6 @@ namespace ThanhDV.CharacterMovement.Tests
         [SetUp]
         public void SetUp()
         {
-            oldDeltaTime = Time.fixedDeltaTime;
             world = Quaternion.identity;
             isDeckUp = false;
             Time.timeScale = 10f;
@@ -86,7 +84,8 @@ namespace ThanhDV.CharacterMovement.Tests
         [TearDown]
         public void TearDown()
         {
-            Time.fixedDeltaTime = oldDeltaTime;
+            // What was read would be a little less each time in Unity 6.
+            Time.fixedDeltaTime = 0.02f;
             Time.timeScale = 1f;
             DestroyAll();
         }

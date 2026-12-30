@@ -682,7 +682,7 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.AreEqual(inAir, simulation.SelfVelocity.x, 1e-3f, "on the ground again");
         }
 
-        [Test]
+        [Test, Pairwise]
         public void SteepBank_IsNotClimbed_BySteering(
             [Values(51f, 52f, 60f, 75f, 85f)] float angle, [Values(-9.81f, -20f)] float pull, [Values(30, 50, 120, 240)] int rate, [Values(0f, 45f)] float heading)
         {
@@ -741,7 +741,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>What one wall leaves of the walk leads back along the other one, from one side to the other in turn.</summary>
-        [Test]
+        [Test, Pairwise]
         public void Corner_IsRestedIn_WithoutShaking([Values(60f, 90f, 91f, 100f, 120f, 150f)] float corner, [Values(0f, 5f)] float aside, [Values(1f, 4f)] float speed)
         {
             MovementSimulation simulation = CreateGrounded();

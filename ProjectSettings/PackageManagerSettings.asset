@@ -31,8 +31,6 @@ MonoBehaviour:
     m_Url: https://upm.thanhdv.com
     m_Scopes:
     - thanhdv
-    - com.tayx
-    - com.yasirkula
     - com.coplaydev
     m_IsDefault: 0
     m_Capabilities: 0

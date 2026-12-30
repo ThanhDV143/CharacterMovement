@@ -5,7 +5,6 @@ using ThanhDV.CharacterMovement;
 using ThanhDV.CharacterMovement.Tests.Game;
 using UnityEngine;
 using UnityEngine.TestTools;
-using Object = UnityEngine.Object;
 
 /// <summary>The parts of the demo that show what a game does with a network.</summary>
 public class NetworkExampleTests : GameTestBase

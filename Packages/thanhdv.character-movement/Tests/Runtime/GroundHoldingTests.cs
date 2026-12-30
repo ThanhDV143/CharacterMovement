@@ -233,7 +233,7 @@ namespace ThanhDV.CharacterMovement.Tests
         /// it runs, also over one of two faces, and no higher than it would rest there. But the ground does not lead it down a drop or
         /// across a gap, also not onto a slope that goes on from below a drop: it leaves the ground at the edge.
         /// </summary>
-        [Test]
+        [Test, Pairwise]
         public void Crest_IsFollowed_WithoutStepping(
             [Values("20", "30", "45", "50", "20 then 45", "up 45 then down 45", "20 shelf 45 back to 20", "drop 200 mm", "drop 80 mm", "gap 180 mm onto 45", "drop 150 mm onto 45")]
             string course, [Values(30, 50, 60)] int rate, [Values] bool isMesh, [Values(7f, 18f)] float speed)

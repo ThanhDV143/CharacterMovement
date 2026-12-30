@@ -45,7 +45,7 @@ namespace ThanhDV.CharacterMovement.Tests
             Pole,
         }
 
-        [Test]
+        [Test, Pairwise]
         public void Room_ChangesNothing([Values] Way way, [Values(2f, 7f)] float speed, [Values] bool jumps, [Values] bool isTogether)
         {
             Build(way);
@@ -75,7 +75,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>As when others push it straight over the end of a slope: it is put down where the slope is, not where it was.</summary>
-        [Test]
+        [Test, Pairwise]
         public void EndOfSlope_IsWhereTheCharacterComesDown([Values(-44f, -30f, -10f, 10f, 30f, 44f)] float angle, [Values(0f, 5f, 12f)] float speed, [Values(0f, 0.1f, 0.2f)] float push,
             [Values(0f, 0.12f)] float curb)
         {

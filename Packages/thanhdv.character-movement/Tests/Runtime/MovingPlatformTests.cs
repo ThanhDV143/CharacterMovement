@@ -3,11 +3,9 @@ using System.Collections;
 using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
-using UnityEngine.Animations;
 using UnityEngine.Playables;
 using UnityEngine.TestTools;
 using UnityEngine.TestTools.Constraints;
-using Is = NUnit.Framework.Is;
 using Object = UnityEngine.Object;
 
 namespace ThanhDV.CharacterMovement.Tests
@@ -17,7 +15,6 @@ namespace ThanhDV.CharacterMovement.Tests
     {
         private static readonly Vector3 Origin = new(300f, 0f, -300f);
         private readonly List<GameObject> created = new();
-        private float fixedDeltaTime;
         private PlayableGraph graph;
 
         [DefaultExecutionOrder(-1000)]
@@ -38,17 +35,12 @@ namespace ThanhDV.CharacterMovement.Tests
             private void LateUpdate() => Frame?.Invoke();
         }
 
-        [SetUp]
-        public void SetUp()
-        {
-            fixedDeltaTime = Time.fixedDeltaTime;
-        }
-
         [TearDown]
         public void TearDown()
         {
             Time.timeScale = 1f;
-            Time.fixedDeltaTime = fixedDeltaTime;
+            // What was read would be a little less each time in Unity 6.
+            Time.fixedDeltaTime = 0.02f;
 
             if (graph.IsValid())
             {
@@ -110,12 +102,6 @@ namespace ThanhDV.CharacterMovement.Tests
             }
         }
 
-        /// <summary>At 3 m from the middle.</summary>
-        private static float GetChord(float degreesPerSecond)
-        {
-            return 3f * (1f - Mathf.Cos(0.5f * degreesPerSecond * Time.fixedDeltaTime * Mathf.Deg2Rad));
-        }
-
         private static Vector3 GetPlace(Rigidbody platform, Rigidbody rider)
         {
             return Quaternion.Inverse(platform.rotation) * (rider.position - platform.position);
@@ -126,9 +112,20 @@ namespace ThanhDV.CharacterMovement.Tests
             return Quaternion.Inverse(platform.rotation) * (rider.position - platform.position);
         }
 
+        /// <summary>
+        /// Between two ticks both are drawn on a straight way, while the platform turns. So the rider is drawn a little inside of its arc.
+        /// </summary>
+        /// <param name="from">How the platform was turned before the last tick.</param>
+        /// <param name="to">And after it.</param>
+        private static Vector3 GetPlaceToDraw(Vector3 place, Quaternion from, Quaternion to)
+        {
+            float share = Mathf.Clamp01((Time.time - Time.fixedTime) / Time.fixedDeltaTime);
+            Vector3 way = Vector3.Lerp(from * place, to * place, share);
+            return Quaternion.Inverse(Quaternion.Slerp(from, to, share)) * way;
+        }
+
         /// <summary>Watches a rider that stands still on its platform, in every tick and in every frame.</summary>
-        /// <param name="chord">How far the straight way between two ticks, on which a rider is drawn, lies inside its arc.</param>
-        private IEnumerator AssertStaysInPlace(MovingPlatform platform, CharacterMover mover, int ticks, float tolerance, Action<int> tick, float chord = 0f)
+        private IEnumerator AssertStaysInPlace(MovingPlatform platform, CharacterMover mover, int ticks, float tolerance, Action<int> tick)
         {
             Rigidbody below = platform.GetComponent<Rigidbody>();
             Rigidbody body = mover.GetComponent<Rigidbody>();
@@ -136,17 +133,23 @@ namespace ThanhDV.CharacterMovement.Tests
             Vector3 place = GetPlace(below, body);
             float drift = 0f, drawnDrift = 0f;
             int count = 0, frames = 0, airborne = 0;
+            Quaternion from = default;
             Driver driver = CreateDriver<EarlyDriver>();
             driver.Tick = () =>
             {
+                from = below.rotation;
                 drift = Mathf.Max(drift, Vector3.Distance(place, GetPlace(below, body)));
                 airborne += mover.IsGrounded ? 0 : 1;
                 tick(++count);
             };
             driver.Frame = () =>
             {
-                drawnDrift = Mathf.Max(drawnDrift, Vector3.Distance(place, GetDrawnPlace(platform.transform, mover.transform)));
-                frames++;
+                if (count > 0)
+                {
+                    Vector3 expected = GetPlaceToDraw(place, from, below.rotation);
+                    drawnDrift = Mathf.Max(drawnDrift, Vector3.Distance(expected, GetDrawnPlace(platform.transform, mover.transform)));
+                    frames++;
+                }
             };
 
             while (count < ticks)
@@ -158,7 +161,8 @@ namespace ThanhDV.CharacterMovement.Tests
             TestContext.WriteLine($"drift {drift * 1000f:F3} mm, drawn {drawnDrift * 1000f:F3} mm in {frames} frames");
             Assert.Zero(airborne, "ticks off the ground");
             Assert.Less(drift, tolerance, "place on the platform");
-            Assert.Less(drawnDrift, Mathf.Max(tolerance, chord + 1e-4f), "drawn place on the platform");
+            Assert.Greater(frames, 0, "setup");
+            Assert.Less(drawnDrift, tolerance, "drawn place on the platform");
             Assert.Less(mover.Velocity.magnitude, 1e-3f);
         }
 
@@ -179,7 +183,7 @@ namespace ThanhDV.CharacterMovement.Tests
                 moved.x = way == "along" || isAll ? 10f * time : 0f;
                 moved.y = way == "lift" || isAll ? 1.5f - Mathf.Abs(3f * Mathf.Repeat(time, 1f) - 1.5f) : 0f;
                 platform.MoveTo(Origin + moved, Quaternion.Euler(0f, turn * time, 0f));
-            }, GetChord(turn));
+            });
 
             Assert.AreEqual(turn, mover.PlatformTurnSpeed, 0.1f);
 
@@ -267,10 +271,30 @@ namespace ThanhDV.CharacterMovement.Tests
             }
 
             Vector3 from = mover.transform.position;
-            yield return AssertStaysInPlace(platform, mover, 2 * rate, 1e-3f, _ => { }, GetChord(60f));
+            Quaternion before = Quaternion.identity;
+            yield return AssertStaysInPlace(platform, mover, 2 * rate, 1e-3f, _ => before = platform.CaptureState().Rotation);
             Assert.Greater(Vector3.Distance(from, mover.transform.position), 5f);
-            Assert.AreEqual(60f, mover.PlatformTurnSpeed, 0.5f);
+
+            // 5 m and 60 degrees per second, however unevenly they are played.
+            Rigidbody body = platform.GetComponent<Rigidbody>();
+            float way = body.position.x - Origin.x;
+            Assert.Greater(way, 5f);
+            Assert.Less(Quaternion.Angle(Quaternion.Euler(0f, 12f * way, 0f), body.rotation), 0.1f, "turned as far as it has moved");
+            Quaternion turned = platform.CaptureState().Rotation * Quaternion.Inverse(before);
+            Assert.AreEqual(2f * Mathf.Atan(turned.y / turned.w) * Mathf.Rad2Deg * rate, mover.PlatformTurnSpeed, 0.05f);
+
+            // Unity 6 plays an Animation unevenly, now and then by many degrees in one tick.
+            if (kind != "legacy")
+            {
+                Assert.AreEqual(60f, mover.PlatformTurnSpeed, 0.5f);
+            }
         }
+
+#if UNITY_2023_1_OR_NEWER
+        private const AnimatorUpdateMode WithPhysics = AnimatorUpdateMode.Fixed;
+#else
+        private const AnimatorUpdateMode WithPhysics = AnimatorUpdateMode.AnimatePhysics;
+#endif
 
         private void Animate(GameObject source, bool isLegacy)
         {
@@ -291,7 +315,7 @@ namespace ThanhDV.CharacterMovement.Tests
             }
 
             Animator animator = source.AddComponent<Animator>();
-            animator.updateMode = AnimatorUpdateMode.AnimatePhysics;
+            animator.updateMode = WithPhysics;
             AnimationPlayableUtilities.PlayClip(animator, clip, out graph);
         }
 
@@ -518,7 +542,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         [UnityTest]
-        public IEnumerator PlatformThatIsGone_DropsTheRider([Values("disabled", "inactive", "destroyed")] string way)
+        public IEnumerator PlatformThatIsGone_LetsTheRiderGoOn([Values("disabled", "inactive", "destroyed")] string way)
         {
             MovingPlatform platform = CreatePlatform(Vector3.zero, new(6f, 1f, 6f));
             CharacterMover mover = CreateMover(Vector3.zero);
@@ -537,7 +561,7 @@ namespace ThanhDV.CharacterMovement.Tests
             {
                 case "disabled": platform.enabled = false; break;
                 case "inactive": platform.gameObject.SetActive(false); break;
-                default: Object.Destroy(platform.gameObject); break;
+                default: Object.DestroyImmediate(platform.gameObject); break;
             }
 
             yield return WaitTicks(1);
@@ -545,15 +569,19 @@ namespace ThanhDV.CharacterMovement.Tests
             yield return WaitTicks(5);
 
             Assert.AreEqual(way == "disabled", mover.IsGrounded);
-            Assert.AreEqual(x, mover.GetComponent<Rigidbody>().position.x, 1e-4f);
+
+            // A platform that is only no platform any more is ground that stands still.
+            float way5 = way == "disabled" ? 0f : 5f * Time.fixedDeltaTime;
+            Assert.AreEqual(x + way5, mover.GetComponent<Rigidbody>().position.x, 1e-4f);
             Assert.AreEqual(Vector3.zero, mover.PlatformVelocity);
         }
 
         [UnityTest]
-        public IEnumerator JumpFromAPlatform_DoesNotKeepItsVelocity_UnlessTheGameAddsIt([Values] bool isKept)
+        public IEnumerator JumpFromAPlatform_KeepsItsVelocity_UnlessThatIsSwitchedOff([Values] bool isKept)
         {
             MovingPlatform platform = CreatePlatform(Vector3.zero, new(40f, 1f, 6f));
             CharacterMover mover = CreateMover(Vector3.zero);
+            JsonUtility.FromJsonOverwrite($"{{\"locomotionSettings\":{{\"KeepPlatformVelocity\":{(isKept ? "true" : "false")}}}}}", mover);
             int count = 0;
             Driver driver = CreateDriver<EarlyDriver>();
             driver.Tick = () => platform.MoveTo(Origin + Vector3.right * (5f * ++count * Time.fixedDeltaTime), Quaternion.identity);
@@ -561,15 +589,9 @@ namespace ThanhDV.CharacterMovement.Tests
             mover.Jump();
             yield return WaitTicks(1);
             Assert.IsTrue(mover.LastResult.Jumped);
-
-            if (isKept)
-            {
-                mover.AddImpulse(mover.PlatformVelocity);
-            }
-
             yield return WaitTicks(1);
             Assert.IsFalse(mover.IsGrounded);
-            Assert.AreEqual(isKept ? 5f : 0f, mover.Velocity.x, isKept ? 0.5f : 1e-3f);
+            Assert.AreEqual(isKept ? 5f : 0f, mover.Velocity.x, 1e-3f);
         }
 
         [UnityTest]

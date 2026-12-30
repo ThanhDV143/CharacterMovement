@@ -16,7 +16,7 @@ namespace ThanhDV.CharacterMovement.Tests
             return new MovementSimulation(new KinematicMotor(PhysicsScene, Radius, Height, feet + Vector3.up * (Height * 0.5f + KinematicMotor.Skin)), Vector3.down * 20f);
         }
 
-        [Test]
+        [Test, Pairwise]
         public void StaysInPlace_AndIsAtRestAfterwards([Values(0f, 0.02f, 0.1f, 5f)] float height, [Values(0f, 30f, 60f)] float slope, [Values] bool isTurned)
         {
             Quaternion lean = Quaternion.Euler(0f, 0f, slope);

@@ -5,7 +5,7 @@ using UnityEngine;
 namespace ThanhDV.CharacterMovement
 {
     // Turning the capsule to another up, and making it lower or higher.
-    public sealed partial class KinematicMotor
+    internal sealed partial class KinematicMotor
     {
         /// <summary>The way is looked at in slices no wider than this, in radians.</summary>
         private const float TurnSlice = 5f * Mathf.Deg2Rad;
@@ -24,23 +24,48 @@ namespace ThanhDV.CharacterMovement
 
         private int turnQueries;
 
-        /// <summary>Characters that this one neither turns nor grows into. They are not found by queries, see <see cref="LeavesMoversAside"/>.</summary>
-        internal List<KinematicMotor> InTheWayOfTurns { get; } = new();
+        /// <summary>
+        /// Characters that one neither turns nor grows into. They are not found by queries, see <see cref="LeavesMoversAside"/>. All share
+        /// the list, and those of the one that began last are at the end.
+        /// </summary>
+        private static readonly List<KinematicMotor> InTheWay = new(64);
+
+        private int firstInTheWay = int.MaxValue;
+
+        /// <summary>Before they come together, so that none of the lists grows then.</summary>
+        internal static void MakeRoomInTheWay(int count)
+        {
+            if (InTheWay.Capacity < count)
+            {
+                InTheWay.Capacity = count;
+            }
+        }
+
+        internal void BeginInTheWay()
+        {
+            firstInTheWay = InTheWay.Count;
+        }
+
+        internal void AddInTheWay(KinematicMotor other)
+        {
+            InTheWay.Add(other);
+        }
+
+        internal void EndInTheWay()
+        {
+            InTheWay.RemoveRange(firstInTheWay, InTheWay.Count - firstInTheWay);
+            firstInTheWay = int.MaxValue;
+        }
 
         /// <summary>From the center to the upper end of the line in the middle of the capsule.</summary>
         internal Vector3 HalfSpine => capOffset;
 
         /// <summary>
         /// On the ground about the center of the round bottom, which stays where it is. Otherwise about the center of the capsule.
-        /// Where one does not fit, the other one is tried.
+        /// Where one does not fit, the other one is tried. Ask <see cref="IsOtherUp"/> before.
         /// </summary>
         internal TurnResult Turn(Vector3 up, bool isGrounded)
         {
-            if (!IsOtherUp(up))
-            {
-                return TurnResult.Unchanged;
-            }
-
             up = up.normalized;
             Vector3 axis = Spines.GetTurnAxis(Up, up, out float angle);
             turnQueries = 0;
@@ -177,8 +202,9 @@ namespace ThanhDV.CharacterMovement
                 }
             }
 
-            foreach (KinematicMotor other in InTheWayOfTurns)
+            for (int i = firstInTheWay; i < InTheWay.Count; i++)
             {
+                KinematicMotor other = InTheWay[i];
                 Vector3 apart = pivot + up * (0.5f * (low + high)) - other.Position;
                 float distance = Radius + growth + TurnMargin + other.Radius;
 

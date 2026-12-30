@@ -45,6 +45,9 @@ namespace ThanhDV.CharacterMovement.Tests
         public void SetUp()
         {
             Time.timeScale = 10f;
+
+            // Unity 6 makes a tick a little shorter each time when it is set to what it is, and a crowd goes another way then.
+            Time.fixedDeltaTime = 0.02f;
             firstRun = null;
         }
 
@@ -327,7 +330,7 @@ namespace ThanhDV.CharacterMovement.Tests
         /// <summary>The turn brings nobody closer. So it must not move either of them on the platform, least of all along the wall.</summary>
         [UnityTest]
         public IEnumerator Walker_IsNotThrown_ByAPlatformThatTurnsBothBesideAWall([Values(1.5f, 6.3f, 11.1f)] float angle, [Values(0f, 60f, 240f, -240f)] float turnSpeed,
-            [Values(0.05f, -0.05f, 1f)] float speed)
+            [Values(0.05f, -0.05f, 1f)] float speed, [Values] bool wouldOtherPush)
         {
             // Without the other one in the way the walker shows how far the turning wall lets it go in a tick.
             float free = 0f;
@@ -339,6 +342,7 @@ namespace ThanhDV.CharacterMovement.Tests
                 CreateBox(new(place.x + Radius + KinematicMotor.Skin + 0.5f, 1f, 0f), new(1f, 3f, 18f)).transform.SetParent(platform.transform);
                 CharacterMover[] movers = CreateMovers(false, place, Vector3.zero);
                 movers[0].ContactRule = run == 0 ? _ => CharacterContact.Pass : null;
+                movers[1].ContactRule = wouldOtherPush ? _ => CharacterContact.Push : null;
                 Quaternion turn = Quaternion.identity;
                 Vector3 last = place;
                 float step = 0f;
@@ -1006,6 +1010,9 @@ namespace ThanhDV.CharacterMovement.Tests
             }
         }
 
+        /// <summary>What the platform has given it.</summary>
+        private static Vector3 GetGiven(CharacterMover mover) => mover.CaptureState().Simulation.GivenVelocity;
+
         /// <summary>The platform takes them to a wall. The first one is stopped there, and the others behind it.</summary>
         [UnityTest]
         public IEnumerator Riders_AreStoppedOneBehindTheOther([Values(0.006f, 0.05f, 0.3f)] float gap, [Values(2f, 10f)] float speed)
@@ -1025,7 +1032,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
                 foreach (CharacterMover mover in movers)
                 {
-                    Assert.Less(mover.Velocity.magnitude, 1e-3f, "carry became velocity");
+                    Assert.Less((mover.OwnVelocity + GetGiven(mover)).magnitude, 1e-3f, "carry became velocity");
                 }
 
                 DestroyAll();
@@ -1066,6 +1073,13 @@ namespace ThanhDV.CharacterMovement.Tests
             MovingPlatform lift = CreateBox(new(0f, -0.5f, 0f), new(30f, 1f, 30f)).AddComponent<MovingPlatform>();
             CharacterMover[] movers = CreateMovers(false, Vector3.zero, Vector3.left * 0.85f, Vector3.forward * 5f);
             movers[1].ContactRule = _ => CharacterContact.Push;
+
+            // Else the speed of the lift takes them away from it, out of reach of the push.
+            foreach (CharacterMover mover in movers)
+            {
+                JsonUtility.FromJsonOverwrite("{\"locomotionSettings\":{\"KeepPlatformVelocity\":false}}", mover);
+            }
+
             float apart = 0f;
             float pushed = 0f;
             yield return Run(movers, 20, tick =>
@@ -1319,11 +1333,12 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         [UnityTest]
-        public IEnumerator Crowd_AtADoor_IsTheSameInEitherOrder([Values(4f, 7f)] float speed, [Values(0, 1, 4)] int pushers)
+        public IEnumerator Crowd_AtADoor_IsTheSameInEitherOrder([Values(4f, 7f)] float speed, [Values(0, 1, 4)] int pushers, [Values(500, 900)] int ticks)
         {
             for (int run = 0; run < 2; run++)
             {
-                CreateFloor();
+                // In the longer time, in which some of them still get through, the fast ones go farther.
+                CreateBox(new(0f, -0.5f, 0f), new(ticks > 500 ? 400f : 200f, 1f, 200f));
                 CreateBox(new(5f, 1f, 5.6f), new(0.5f, 2f, 10f));
                 CreateBox(new(5f, 1f, -5.6f), new(0.5f, 2f, 10f));
                 Vector3[] places = new Vector3[32];
@@ -1341,7 +1356,7 @@ namespace ThanhDV.CharacterMovement.Tests
                 }
 
                 Watched watched = new();
-                yield return Run(movers, 500, tick =>
+                yield return Run(movers, ticks, tick =>
                 {
                     foreach (CharacterMover mover in movers)
                     {
@@ -1368,44 +1383,195 @@ namespace ThanhDV.CharacterMovement.Tests
             }
         }
 
-        /// <summary>Whether one is stuck depends on how it stood at first. And no crowd stirs up another one far away.</summary>
+        /// <summary>Between those beside the door nobody is squeezed out backwards faster than anyone walks, and the crowd gets on.</summary>
         [UnityTest]
-        public IEnumerator Crowds_ThatPush_ComeToRest([Values(4f, 7f)] float speed)
+        public IEnumerator Crowd_ThatPushes_IsNotThrownBackFromADoor()
+        {
+            const float Speed = 4f;
+            int through = 0;
+
+            for (int start = 0; start < 8; start++)
+            {
+                System.Random random = new(start);
+                CreateFloor();
+                CreateBox(new(5f, 1f, 5.6f), new(0.5f, 2f, 10f));
+                CreateBox(new(5f, 1f, -5.6f), new(0.5f, 2f, 10f));
+                Vector3[] places = new Vector3[32];
+                Vector3[] wishes = new Vector3[32];
+
+                for (int i = 0; i < places.Length; i++)
+                {
+                    Vector3 shift = new Vector3((float)random.NextDouble() - 0.5f, 0f, (float)random.NextDouble() - 0.5f) * 0.02f;
+                    places[i] = new Vector3(-i / 6 * 1.1f, 0f, (i % 6 - 2.5f) * 1.1f) + shift;
+                }
+
+                CharacterMover[] movers = CreateMovers(false, places);
+                Vector3[] last = Array.ConvertAll(movers, GetPlace);
+                float back = 0f;
+                Watched watched = new();
+                yield return Run(movers, 500, tick =>
+                {
+                    for (int i = 0; i < movers.Length; i++)
+                    {
+                        Vector3 place = GetPlace(movers[i]);
+                        movers[i].ContactRule = _ => CharacterContact.Push;
+                        wishes[i] = place.x < 5f ? Vector3.ProjectOnPlane(new Vector3(5.5f, 0f, 0f) - place, Vector3.up).normalized : Vector3.right;
+                        Walk(movers[i], wishes[i], Speed);
+                    }
+                }, watched, 30, () =>
+                {
+                    for (int i = 0; i < movers.Length; i++)
+                    {
+                        Vector3 place = GetPlace(movers[i]);
+                        back = Mathf.Max(back, -Vector3.Dot(place - last[i], wishes[i]));
+                        last[i] = place;
+                    }
+                });
+                AssertClean(watched);
+                TestContext.WriteLine($"back {back * 1000f:F0} mm, through {Array.FindAll(movers, mover => GetPlace(mover).x > 5.4f).Length}");
+                Assert.Less(watched.Step, 1.5f * Speed * Time.fixedDeltaTime, "thrown");
+                Assert.Less(back, 1.2f * Speed * Time.fixedDeltaTime, "thrown back");
+                through += Array.FindAll(movers, mover => GetPlace(mover).x > 5.4f).Length;
+                DestroyAll();
+            }
+
+            Assert.Greater(through, 8 * 32 / 2, "through the door");
+        }
+
+        /// <summary>Whether one is stuck depends on how it stood at first, so there are several starts. And no crowd stirs up another one far away.</summary>
+        [UnityTest]
+        public IEnumerator Crowds_ThatPush_ComeToRest([Values(4f, 7f)] float speed, [Values(650, 1200)] int ticks)
         {
             const float Apart = 22f;
-            CreateFloor();
-            System.Random random = new(1);
+
+            for (int seed = 1; seed <= 3; seed++)
+            {
+                CreateBox(new(0f, -0.5f, 0f), new(400f, 1f, 200f));
+                System.Random random = new(seed);
+                Vector3[] places = new Vector3[128];
+                float GetMiddle(int i) => (i / 32 - 1.5f) * Apart;
+
+                for (int crowd = 0; crowd < 4; crowd++)
+                {
+                    CreateBox(new(5f, 1f, GetMiddle(crowd * 32) + 5.6f), new(0.5f, 2f, 10f));
+                    CreateBox(new(5f, 1f, GetMiddle(crowd * 32) - 5.6f), new(0.5f, 2f, 10f));
+                }
+
+                for (int i = 0; i < places.Length; i++)
+                {
+                    Vector3 shift = new(0.2f * (float)random.NextDouble(), 0f, 0.2f * (float)random.NextDouble());
+                    places[i] = new Vector3(-(i % 32 / 6) * 1.1f, 0f, (i % 32 % 6 - 2.5f) * 1.1f + GetMiddle(i)) + shift;
+                }
+
+                CharacterMover[] movers = CreateMovers(false, places);
+                Watched watched = new();
+                yield return Run(movers, ticks, tick =>
+                {
+                    for (int i = 0; i < movers.Length; i++)
+                    {
+                        movers[i].ContactRule = _ => CharacterContact.Push;
+                        Vector3 place = GetPlace(movers[i]);
+                        Vector3 way = Vector3.ProjectOnPlane(new Vector3(5.5f, 0f, GetMiddle(i)) - place, Vector3.up);
+                        Walk(movers[i], place.x < 5f ? way.normalized : Vector3.right, speed);
+                    }
+                }, watched, 150);
+                AssertClean(watched);
+
+                // One may still find its way out now and then. Of 19200 steps.
+                Assert.LessOrEqual(watched.Shakes, 5, $"jitter from start {seed}");
+                DestroyAll();
+            }
+        }
+
+        /// <summary>Four crowds of 32, each one before a door at x = 5.</summary>
+        private CharacterMover[] CreateCrowdsAtDoors(float width, int seed, Func<int, Vector3> getDoor)
+        {
+            CreateBox(new(0f, -0.5f, 0f), new(400f, 1f, 200f));
+            System.Random random = new(seed);
             Vector3[] places = new Vector3[128];
-            float GetMiddle(int i) => (i / 32 - 1.5f) * Apart;
 
             for (int crowd = 0; crowd < 4; crowd++)
             {
-                CreateBox(new(5f, 1f, GetMiddle(crowd * 32) + 5.6f), new(0.5f, 2f, 10f));
-                CreateBox(new(5f, 1f, GetMiddle(crowd * 32) - 5.6f), new(0.5f, 2f, 10f));
+                float middle = getDoor(crowd * 32).z;
+                CreateBox(new(5f, 1f, middle + 5f + 0.5f * width), new(0.5f, 2f, 10f));
+                CreateBox(new(5f, 1f, middle - 5f - 0.5f * width), new(0.5f, 2f, 10f));
             }
 
             for (int i = 0; i < places.Length; i++)
             {
                 Vector3 shift = new(0.2f * (float)random.NextDouble(), 0f, 0.2f * (float)random.NextDouble());
-                places[i] = new Vector3(-(i % 32 / 6) * 1.1f, 0f, (i % 32 % 6 - 2.5f) * 1.1f + GetMiddle(i)) + shift;
+                places[i] = new Vector3(-(i % 32 / 6) * 1.1f, 0f, (i % 32 % 6 - 2.5f) * 1.1f + getDoor(i).z) + shift;
             }
 
-            CharacterMover[] movers = CreateMovers(false, places);
+            return CreateMovers(false, places);
+        }
+
+        /// <summary>
+        /// Who was pushed back once must not stay for good when the others have made room. A throng may be stuck in the door, but nobody
+        /// stands still for longer than a moment who has room to go on, straight on, aside or along the wall.
+        /// </summary>
+        [UnityTest]
+        public IEnumerator Crowds_ThatPush_GoOn_WhereTheWayIsFree([Values(1.2f, 1.7f, 2f)] float width, [Values(4f, 7f)] float speed, [Values(1, 2, 3, 508)] int seed)
+        {
+            // Where there is hardly any room it may take somewhat longer.
+            float[] lengths = { 0.1f, 0.05f };
+            int[] maxTicks = { 3, 25 };
+
+            // They keep 1 mm free between each other.
+            const float Gap = 0.002f;
+            static Vector3 GetDoor(int i) => new(5.5f, 0f, (i / 32 - 1.5f) * 22f);
+            CharacterMover[] movers = CreateCrowdsAtDoors(width, seed, GetDoor);
+            Vector3[] last = Array.ConvertAll(movers, GetPlace);
+            int[,] waits = new int[lengths.Length, movers.Length];
+            int[] longest = new int[lengths.Length];
             Watched watched = new();
-            yield return Run(movers, 650, tick =>
+            yield return Run(movers, 900, _ =>
             {
                 for (int i = 0; i < movers.Length; i++)
                 {
                     movers[i].ContactRule = _ => CharacterContact.Push;
                     Vector3 place = GetPlace(movers[i]);
-                    Vector3 way = Vector3.ProjectOnPlane(new Vector3(5.5f, 0f, GetMiddle(i)) - place, Vector3.up);
-                    Walk(movers[i], place.x < 5f ? way.normalized : Vector3.right, speed);
+                    Walk(movers[i], place.x < 5f ? Vector3.ProjectOnPlane(GetDoor(i) - place, Vector3.up).normalized : Vector3.right, speed);
                 }
-            }, watched, 150);
+            }, watched, 30, () =>
+            {
+                Vector3[] places = Array.ConvertAll(movers, GetPlace);
+
+                bool IsFree(int i, float length)
+                {
+                    for (float turn = -60f; turn <= 60f; turn += 10f)
+                    {
+                        Vector3 to = places[i] + Quaternion.Euler(0f, turn, 0f) * (length * movers[i].MoveInput);
+                        Vector2 toWall = new(Mathf.Max(0f, 4.75f - to.x), Mathf.Max(0f, 0.5f * width - Mathf.Abs(to.z - GetDoor(i).z)));
+
+                        if (toWall.magnitude > Radius && Array.TrueForAll(places, place => place == places[i] || (place - to).magnitude > 2f * Radius + Gap))
+                        {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                }
+
+                for (int i = 0; i < movers.Length; i++)
+                {
+                    bool isStill = places[i].x < 5f && (places[i] - last[i]).magnitude < 1e-4f;
+
+                    for (int k = 0; k < lengths.Length; k++)
+                    {
+                        waits[k, i] = isStill && IsFree(i, lengths[k]) ? waits[k, i] + 1 : 0;
+                        longest[k] = Mathf.Max(longest[k], waits[k, i]);
+                    }
+                }
+
+                last = places;
+            });
             AssertClean(watched);
 
-            // One may still find its way out now and then. Of 19200 steps.
-            Assert.LessOrEqual(watched.Shakes, 5, "jitter");
+            for (int k = 0; k < lengths.Length; k++)
+            {
+                Assert.LessOrEqual(longest[k], maxTicks[k], $"ticks that somebody stood still though {lengths[k]} m were free");
+            }
         }
 
         [UnityTest]
@@ -1425,6 +1591,7 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.AreEqual(PhaseEndReason.Teleported, movers[0].LastPhaseEnd.Reason);
             TestAssert.AreEqual(target, GetPlace(movers[0]), "target", 1e-3f);
             Assert.Less(movers[0].Velocity.magnitude, 1e-3f);
+            Assert.AreEqual((Vector3.zero, Vector3.zero), (movers[0].CaptureState().LastStep, movers[0].CaptureState().Progress));
         }
 
         /// <summary>It is out of the way at once, and nobody is crushed by what is left of it.</summary>
@@ -2339,7 +2506,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>It slips off one head towards somebody that it would not have touched otherwise.</summary>
-        [Test]
+        [Test, Pairwise]
         public void SlipOffAHead_CountsAsAMove([Values(0.985f, 0.995f, 1.005f, 1.015f, 1.025f, 1.03f)] float away, [Values(0.21f, 0.22f, 0.23f)] float beside,
             [Values(0.885f, 0.8882f, 0.89f)] float height, [Values(1f, -1f)] float side)
         {

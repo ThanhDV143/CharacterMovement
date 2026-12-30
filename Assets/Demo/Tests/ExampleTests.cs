@@ -42,9 +42,15 @@ public class ExampleTests : GameTestBase
         Time.captureFramerate = 0;
     }
 
+#if UNITY_2023_1_OR_NEWER
+    private const AnimatorUpdateMode WithPhysics = AnimatorUpdateMode.Fixed;
+#else
+    private const AnimatorUpdateMode WithPhysics = AnimatorUpdateMode.AnimatePhysics;
+#endif
+
     [UnityTest]
     public IEnumerator Attack_GoesAsFarAsItsAnimation([Values("flat", "slope", "steps")] string ground, [Values(0f, 0.03f)] float bob,
-        [Values(AnimatorUpdateMode.Normal, AnimatorUpdateMode.AnimatePhysics)] AnimatorUpdateMode mode, [Values(20, 37, 144)] int frames)
+        [Values(AnimatorUpdateMode.Normal, WithPhysics)] AnimatorUpdateMode mode, [Values(20, 37, 144)] int frames)
     {
         Time.timeScale = 1f;
         CreateFloor();

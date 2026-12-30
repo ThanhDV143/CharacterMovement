@@ -14,7 +14,10 @@ namespace ThanhDV.CharacterMovement
     {
         Keep,
 
-        /// <summary>Neither falls nor rises any more, but keeps its way to the side.</summary>
+        /// <summary>
+        /// Neither falls nor rises any more, but keeps its way to the side: all of it in an upright phase, in any other one what leads
+        /// across it, seen from above.
+        /// </summary>
         DropVertical,
         Drop,
     }

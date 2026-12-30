@@ -8,7 +8,6 @@ using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 using UnityEngine.TestTools.Constraints;
-using Is = UnityEngine.TestTools.Constraints.Is;
 using Object = UnityEngine.Object;
 using Random = System.Random;
 
@@ -550,7 +549,7 @@ namespace ThanhDV.CharacterMovement.Tests
                         WalkAbout(movers[i], i, tick);
                     }
                 }
-            }, drawnTolerance: isDrawn ? far == 0f ? 1e-4f : 5e-4f : null);
+            }, drawnTolerance: isDrawn ? 0f : null);
 
             Assert.Greater(carried, 1000, "setup");
             Assert.Greater(turned, 300, "setup");
@@ -740,7 +739,7 @@ namespace ThanhDV.CharacterMovement.Tests
             yield return Of("place", s => { s.Simulation.Motor.Position.x = float.NaN; return s; });
             yield return Of("no up", s => { s.Simulation.Motor.Up = Vector3.zero; return s; });
             yield return Of("too low", s => { s.Simulation.Motor.Height = 0.7f; return s; });
-            yield return Of("velocity", s => { s.Simulation.Velocity.y = float.PositiveInfinity; return s; });
+            yield return Of("velocity", s => { s.Simulation.OwnVelocity.y = float.PositiveInfinity; return s; });
             yield return Of("phase without direction", s => { s.Simulation.Phase.Direction = Vector3.zero; return s; });
             yield return Of("phase without duration", s => { s.Simulation.Phase.Duration = float.NaN; return s; });
             yield return Of("phase that is over", s => { s.Simulation.Phase.TimeLeft = double.NegativeInfinity; return s; });

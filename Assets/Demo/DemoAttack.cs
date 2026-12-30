@@ -1,6 +1,5 @@
 using ThanhDV.CharacterMovement;
 using UnityEngine;
-using UnityEngine.Animations;
 using UnityEngine.Playables;
 
 /// <summary>
