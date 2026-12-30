@@ -41,7 +41,14 @@ namespace ThanhDV.CharacterMovement
         private Vector3 centerInBody;
         private Vector3 centerOffset;
         private Quaternion rotation;
+
+        /// <summary>What the body tells until the physics step.</summary>
+        private Quaternion rotationBefore;
         private bool hasTurned;
+
+        /// <summary>From when it is on until its Transform has got its place as it went off.</summary>
+        private bool hasPlace;
+
         private KinematicMotor motor;
         private MovementSimulation simulation;
         private float jumpTimeLeft;
@@ -53,7 +60,22 @@ namespace ThanhDV.CharacterMovement
         private bool canJump = true;
         private bool hasMistake;
         private MovingPlatform carrier;
+
+        /// <summary>The same, also while that stands still.</summary>
+        private MovingPlatform ridden;
+
+        /// <summary>What it stood on when that was no platform.</summary>
+        private Collider stillGround;
         private bool wasInTheAir;
+
+        /// <summary>
+        /// What it stood on, when that was gone before it moved. It may come down in that tick already, which is told then. Its velocity
+        /// stays as if it had stood all the time: how fast that ground was is not known any more.
+        /// </summary>
+        private Collider lostGround;
+
+        /// <summary>So slowly that the ground still held it.</summary>
+        private bool wasRising;
         private bool keptGround;
 
         // Where it stood when the tick began, there on its platform at the end of it.
@@ -61,14 +83,16 @@ namespace ThanhDV.CharacterMovement
 
         // Until the next tick is over.
         private bool isPutThere;
+        private bool wasPutThere;
 
-        // How far its platform really took it in this tick, when something has held it back.
-        private Vector3? shortCarry;
         private Collider contactSupport;
         private Vector3 contactNormal;
         private Vector3 lastStep;
         private Vector3 progress;
         private Vector3 inputOfLastStep;
+
+        /// <summary>Its last step was in the tick before this one.</summary>
+        private bool hasJustStepped;
         private static int count;
 
         private GameObject ownObject;
@@ -176,6 +200,13 @@ namespace ThanhDV.CharacterMovement
         public TurnResult LastTurn { get; private set; }
 
         public Vector3 Velocity => isDriven ? drivenVelocity : simulation == null ? Vector3.zero : simulation.SelfVelocity;
+
+        /// <summary>
+        /// What the character does by itself: walks, dashes, falls. For its animation, since <see cref="Velocity"/> is as seen from the
+        /// ground below. Who stands against a wall on a belt has a velocity against the belt, but does not walk.
+        /// </summary>
+        public Vector3 OwnVelocity => isDriven ? drivenVelocity : simulation == null ? Vector3.zero : simulation.Own;
+
         public bool IsGrounded => !isDriven && simulation != null && simulation.IsGrounded;
 
         /// <summary>Where the object's pivot is at the end of the last tick. It is drawn a little behind that.</summary>
@@ -189,6 +220,11 @@ namespace ThanhDV.CharacterMovement
 
         /// <inheritdoc cref="MovementSimulation.Support"/>
         public Collider Support => isDriven ? null : simulation?.Support;
+
+        /// <summary>
+        /// The platform that <see cref="Support"/> was part of when the last tick was over, or null. Also when that part is destroyed by now.
+        /// </summary>
+        public MovingPlatform SupportPlatform => isDriven || simulation?.Platform == null ? null : simulation.Platform;
 
         /// <inheritdoc cref="MovementSimulation.ActivePhaseId"/>
         public int ActivePhaseId => simulation == null ? 0 : simulation.ActivePhaseId;
@@ -227,6 +263,13 @@ namespace ThanhDV.CharacterMovement
         /// and may heed that from the next tick on only.</para>
         /// </summary>
         public Func<CharacterMover, CharacterContact> ContactRule { get; set; }
+
+        /// <summary>
+        /// Tells apart two characters at exactly the same place that are alike in all else, as on a shared spawn point: it decides who
+        /// goes to which side. When both have the same number, the one that was created first comes first. Only for games that create
+        /// their characters again, maybe in another order, and need the same result: give each one the same number as before.
+        /// </summary>
+        public int TieBreaker { get; set; }
 
         internal Rigidbody Body => body;
         internal int CapsuleId { get; private set; }
@@ -333,28 +376,45 @@ namespace ThanhDV.CharacterMovement
             }
 
             motor.World = gameObject.scene.GetPhysicsScene();
-            Teleport(transform.position);
+            MovingPlatform.KeepCenter(body);
+
+            PenetrationProbe.Prepare(motor.World, capsule);
+            Pose at = MovingPlatform.GetPoseOf(transform);
+            Teleport(at.position, default, at.rotation);
+            hasPlace = true;
             MovementRunner.Add(this);
         }
 
         private void OnDisable()
         {
             MovementRunner.Remove(this);
+            MovingPlatform.ReleaseCenter(body);
             Contact.IsGone = true;
             simulation.Stop(PhaseEndReason.Disabled);
+
+            HandBack();
+        }
+
+        /// <summary>
+        /// From when it is off nothing is written to it any more, and it is wherever its Transform is. So that gets its place as it goes off, whatever
+        /// was drawn last or written by the game since.
+        /// </summary>
+        internal void HandBack()
+        {
+            if (simulation != null && hasPlace)
+            {
+                hasPlace = false;
+                MovingPlatform.HandBack(transform, new Pose(Position, rotation));
+            }
         }
 
         /// <summary>False as well once it has been destroyed.</summary>
         internal bool IsThere => this != null && isActiveAndEnabled;
         internal bool WantsToTurn => motor.IsOtherUp(DesiredUp);
 
-        /// <summary>Whom it goes through while it turns in this tick.</summary>
-        internal List<CharacterMover> PassesInTurn { get; } = new();
-
         internal bool BeginTurn()
         {
             LastTurn = TurnResult.Unchanged;
-            PassesInTurn.Clear();
             return WantsToTurn;
         }
 
@@ -364,6 +424,7 @@ namespace ThanhDV.CharacterMovement
             {
                 // About its pivot, which goes on from there.
                 Vector3 pivot = Position;
+                rotationBefore = rotation;
                 motor.Teleport(motor.Position, DesiredUp);
                 Align(rotation);
                 motor.Position = pivot + centerOffset;
@@ -376,6 +437,7 @@ namespace ThanhDV.CharacterMovement
 
             if (LastTurn == TurnResult.Turned)
             {
+                rotationBefore = rotation;
                 Align(rotation);
                 hasTurned = true;
             }
@@ -408,7 +470,13 @@ namespace ThanhDV.CharacterMovement
             };
 
             keptGround = simulation.KeepsGround;
-            MovingPlatform platform = keptGround ? MovingPlatform.Find(simulation.Support) : null;
+            MovingPlatform platform = keptGround ? simulation.FindPlatform() : null;
+            stillGround = keptGround && platform == null ? simulation.Support : null;
+            input.IsGroundPut = platform != null && platform.LeavesRiders;
+
+            // Else it takes it nowhere, as if it were gone.
+            input.IsGroundGone = platform != null && !input.IsGroundPut && !simulation.IsBorneBy(platform);
+            platform = input.IsGroundPut || input.IsGroundGone ? null : platform;
             Vector3[] carry = null;
             Vector3 carried = Vector3.zero;
             Vector3 turn = Vector3.zero;
@@ -421,21 +489,32 @@ namespace ThanhDV.CharacterMovement
             PlatformVelocity = carried / deltaTime;
             PlatformTurnSpeed = carry == null ? 0f : platform.GetTurnAround(motor.Up) / deltaTime;
             carrier = carry == null ? null : platform;
+            ridden = platform == null ? null : platform;
             takeoff = carry == null ? Vector3.zero : motor.LowerCenter + carried;
+
+            input.IsOnPlatform = platform != null;
+            input.IsOnStillGround = stillGround is not null;
+            input.GroundVelocity = PlatformVelocity;
+            input.IsPutThere = isPutThere;
+            input.KeepsGiven = locomotionSettings.KeepPlatformVelocity;
 
             Vector3 start = simulation.Position;
             wasInTheAir = simulation.Support is null;
+            wasRising = !wasInTheAir && !simulation.IsGrounded;
+            Collider stoodOn = simulation.Support;
             bool isPushedDown = isPutThere && simulation.IsPushedDown(deltaTime);
             MovementResult result = simulation.Simulate(deltaTime, input, carry, turn);
 
             // Who has just been put there comes to rest on what is below.
             wasInTheAir &= !isPutThere || (isPushedDown && simulation.GroundBefore is null);
+            lostGround = !isPutThere && simulation.HasLostGround ? stoodOn : null;
+            wasPutThere = isPutThere && !wasInTheAir;
             isPutThere = false;
             LastResult = result;
             jumpTimeLeft = result.Jumped ? 0f : jumpTimeLeft - deltaTime;
             airTime = result.Jumped ? float.PositiveInfinity : airTime;
             // On the ground its walk goes up and down the slope, as its way does.
-            Vector3 selfMove = simulation.SelfVelocity * deltaTime;
+            Vector3 selfMove = simulation.VelocityAmongOthers * deltaTime;
             float rise = Vector3.Dot(motor.Up, result.SupportNormal);
             bool hasGround = IsOnGround && result.Support != null && rise > 0f;
 
@@ -446,6 +525,9 @@ namespace ThanhDV.CharacterMovement
 
             Contact.Begin(start, simulation.Position, selfMove, motor.Up, carry == null && !motor.HasLostPlace);
 
+            Contact.Given = simulation.Given;
+            Contact.OwnVelocity = simulation.Own;
+
             // Who is held back by something does not go along with the others on it.
             bool isHeldBack = false;
 
@@ -453,10 +535,6 @@ namespace ThanhDV.CharacterMovement
             {
                 Vector3 missed = carried - motor.WayOfCarry;
                 isHeldBack = Vector3.ProjectOnPlane(missed, motor.Up).magnitude > MaxMissedCarry;
-
-                // A ceiling may also have held it down on a lift.
-                bool isHeldDown = Vector3.Dot(carried, motor.Up) > 0f && Vector3.Dot(missed, motor.Up) > MaxMissedCarry;
-                shortCarry = isHeldBack || isHeldDown ? motor.WayOfCarry : null;
             }
 
             Contact.Carrier = carry == null || isHeldBack ? null : platform.Frame;
@@ -485,6 +563,8 @@ namespace ThanhDV.CharacterMovement
             PlatformTurnSpeed = 0f;
             LastResult = new MovementResult { ActualDisplacement = way };
             Contact.Begin(start, motor.Position, way, motor.Up, false, true);
+            Contact.Given = drivenVelocity;
+            Contact.OwnVelocity = Vector3.zero;
 
             // Nothing carries it, also where something did before.
             Contact.Carrier = null;
@@ -624,11 +704,42 @@ namespace ThanhDV.CharacterMovement
             Contact.Moves++;
         }
 
-        /// <summary>Others have left it less than so much of its way, and it would turn back though it still wants to go the same way.</summary>
+        /// <summary>
+        /// Others have left it less than so much of its way, and it would turn back though it still wants to go the same way. Also when it
+        /// gets ahead, if that only takes back its last step: at a door that is blocked one would go to and fro for good. Where they push
+        /// each other one of the two is enough.
+        /// </summary>
         internal bool CanRest(float limit)
         {
-            return !Contact.IsGone && Contact.CanStay && Contact.Moves > 0 && contactSupport != null && (Contact.Way.magnitude < limit || (progress.magnitude < limit && !Contact.GetsAhead))
-                && Contact.DoesWalk && (Contact.IsShoved || IsTurningBack());
+            bool isBack = IsTurningBack();
+            bool isSlow = Contact.Way.magnitude < limit || (progress.magnitude < limit && (isBack || !Contact.GetsAhead));
+            return CanStayInThrong() && Contact.Moves > 0 && (Contact.IsShoved ? isBack || isSlow : isBack && isSlow);
+        }
+
+        /// <summary>It has gone where another one rests, but has hardly got on lately either.</summary>
+        internal bool CanRestToo(float limit)
+        {
+            return CanStayInThrong() && Contact.IsShoved && progress.magnitude < limit;
+        }
+
+        /// <summary>It stands where the tick began, though it would walk. Who was just pushed back stands for one tick before it goes on.</summary>
+        internal bool IsHeldBack => Contact.Moves > 0 && !Contact.HasPhase && !Contact.IsStuck && Contact.Way.magnitude < MinShift && CanStayInThrong()
+            && !(hasJustStepped && Vector3.Dot(Contact.OwnWay, lastStep) < 0f);
+
+        /// <summary>From where the tick began. It walks on as fast as it gets on.</summary>
+        /// <returns>False when it has lost its ground there.</returns>
+        internal bool TryGo(Vector3 way)
+        {
+            Contact.Way = way;
+            Contact.Moves++;
+            FollowContact(out _);
+            Contact.SelfMove = Contact.Way;
+            return contactSupport != null;
+        }
+
+        private bool CanStayInThrong()
+        {
+            return !Contact.IsGone && Contact.CanStay && contactSupport != null && Contact.DoesWalk;
         }
 
         private bool IsTurningBack()
@@ -639,7 +750,10 @@ namespace ThanhDV.CharacterMovement
         /// <summary>How far it would have got per tick lately, also while it rested.</summary>
         internal void RememberProgress(float share)
         {
-            progress = Vector3.Lerp(progress, Contact.Way, share);
+            if (!Contact.IsGone)
+            {
+                progress = Vector3.Lerp(progress, Contact.Way, share);
+            }
         }
 
         internal void ForgetContactsOutOfReach()
@@ -653,6 +767,14 @@ namespace ThanhDV.CharacterMovement
 
         internal void RememberStep()
         {
+            // A rule may have teleported it, then what it did before no longer counts.
+            if (Contact.IsGone)
+            {
+                return;
+            }
+
+            hasJustStepped = Contact.CanStay && Contact.Way.magnitude > MinShift;
+
             if (!Contact.CanStay)
             {
                 lastStep = Vector3.zero;
@@ -672,7 +794,15 @@ namespace ThanhDV.CharacterMovement
 
             // With their heads apart, as on a planet, two that meet on the ground would lift each other off it.
             bool isHeldDown = IsOnGround && contactSupport != null;
-            simulation.EndContact(GetVelocity(Contact.SelfMove), contactSupport, contactNormal, ref result);
+            Vector3 left = GetVelocity(Contact.SelfMove);
+
+            // On the ground hardly any of it is left a tick later, and whoever waits in a throng gets on sooner with it.
+            if (!Contact.HasPhase && !isHeldDown)
+            {
+                left = Contact.StopAtOthers(left, motor.Contacts, deltaTime);
+            }
+
+            simulation.EndContact(left, contactSupport, contactNormal, ref result);
 
             if (Contact.HasPhase)
             {
@@ -691,7 +821,7 @@ namespace ThanhDV.CharacterMovement
             Vector3 StopAtWalls(Vector3 move)
             {
                 Vector3 velocity = GetVelocity(move);
-                return Contact.StopCount > 0 ? motor.StopAtWalls(velocity, simulation.SelfVelocity, Contact.Stops, Contact.StopCount) : velocity;
+                return Contact.StopCount > 0 ? motor.StopAtWalls(velocity, simulation.VelocityAmongOthers, Contact.Stops, Contact.StopCount) : velocity;
             }
         }
 
@@ -702,6 +832,12 @@ namespace ThanhDV.CharacterMovement
                 return;
             }
 
+            // Before the phase ends: that takes over what they have left.
+            if (!Contact.IsGone)
+            {
+                Contact.StopGiven(simulation, simulation.Support is not null, motor.Contacts, deltaTime);
+            }
+
             if (simulation.IsInTickOfPhase)
             {
                 MovementResult result = LastResult;
@@ -709,10 +845,8 @@ namespace ThanhDV.CharacterMovement
                 LastResult = result;
             }
 
-            simulation.LimitKeptVelocity();
-
             // A rule for contacts may have teleported it since.
-            if (!isFrozen && !Contact.IsGone && (wasInTheAir || carrier is not null))
+            if (!Contact.IsGone)
             {
                 ChangeGround(deltaTime);
             }
@@ -721,32 +855,38 @@ namespace ThanhDV.CharacterMovement
         private void ChangeGround(float deltaTime)
         {
             MovementResult result = LastResult;
+            Collider support = simulation.Support;
+            Collider ground = support is not null ? support : simulation.GroundBetween;
 
-            if (wasInTheAir)
+            // Who goes on along the same ground has not come down. A phase that does not keep the ground finds none below on a platform that
+            // sinks, and may come to stand on another part of it.
+            bool isOnOther = lostGround is not null && ground is not null && (simulation.IsGroundElsewhere || (!ReferenceEquals(ground, lostGround)
+                && (keptGround || !simulation.IsOfOwner(ground))));
+
+            // A phase that does not keep the ground takes platforms for walls, also in its last tick.
+            bool isAlong = ridden is not null && support is not null && ReferenceEquals(MovingPlatform.GetFrame(support), ridden.Frame);
+
+            if (keptGround && isAlong && carrier is not null && !wasRising)
             {
-                Collider between = simulation.GroundBetween;
-                bool isGoneAgain = between is not null;
-                MovingPlatform platform = MovingPlatform.Find(isGoneAgain ? between : simulation.Support);
-                Vector3 velocity = platform == null ? Vector3.zero : platform.GetVelocity(motor.LowerCenter, deltaTime);
-
-                // A phase that does not keep the ground takes platforms for walls, also in its last tick.
-                if (locomotionSettings.KeepPlatformVelocity && isGoneAgain && keptGround)
-                {
-                    simulation.LeaveAtOnce(velocity, ref result);
-                }
-                else if (locomotionSettings.KeepPlatformVelocity && !isGoneAgain && platform != null && keptGround)
-                {
-                    simulation.LandOnPlatform(velocity, ref result);
-                }
-
-                simulation.EndFall(velocity, deltaTime, ref result);
+                simulation.GoAlong(carrier.GetVelocity(takeoff, deltaTime), deltaTime);
             }
-            else if (locomotionSettings.KeepPlatformVelocity && simulation.Support is null)
+            else if (keptGround && !wasInTheAir && !wasRising && !wasPutThere && !isOnOther && ridden is null && support is not null
+                && (ReferenceEquals(support, stillGround) || MovingPlatform.Find(support) == null))
             {
-                Vector3 velocity = shortCarry.HasValue ? shortCarry.Value / deltaTime : carrier.GetVelocity(takeoff, deltaTime);
-                simulation.LeavePlatform(velocity, result.Jumped, ref result);
+                simulation.StayOnStillGround(ref result);
+            }
+            else if (keptGround && (!isAlong || wasRising))
+            {
+                simulation.ChangeGround(carrier is null ? null : carrier.GetVelocity(takeoff, deltaTime), locomotionSettings.KeepPlatformVelocity, wasInTheAir || wasRising || isOnOther, wasPutThere, deltaTime, ref result);
             }
 
+            // Only now: a platform that rises may have caught up with who still rises, more slowly than that.
+            if (!isFrozen && (wasInTheAir || wasRising || isOnOther))
+            {
+                simulation.EndFall(simulation.GetVelocityOfGround(ground, deltaTime), wasInTheAir ? Vector3.zero : PlatformVelocity, deltaTime, ref result);
+            }
+
+            simulation.RememberOwner(stillGround);
             LastResult = result;
         }
 
@@ -764,7 +904,8 @@ namespace ThanhDV.CharacterMovement
             }
             else if (isLast)
             {
-                Place(Position);
+                // The body after that, when all Transforms are written.
+                WriteTransform();
             }
             else
             {
@@ -779,11 +920,32 @@ namespace ThanhDV.CharacterMovement
             hasTurned = false;
         }
 
+        /// <summary>After the platform that it is below of in the hierarchy was put somewhere else.</summary>
+        internal void WriteTransform()
+        {
+            if (simulation != null)
+            {
+                body.interpolation = RigidbodyInterpolation.None;
+                transform.SetPositionAndRotation(Position, rotation);
+            }
+        }
+
+        internal void WriteBody()
+        {
+            if (simulation != null)
+            {
+                body.position = Position;
+                body.rotation = rotation;
+                body.interpolation = RigidbodyInterpolation.Interpolate;
+            }
+        }
+
         /// <summary>Otherwise the body is still drawn sliding over from the old place until the next tick.</summary>
         private void Place(Vector3 position)
         {
             body.interpolation = RigidbodyInterpolation.None;
             transform.SetPositionAndRotation(position, rotation);
+            Physics.SyncTransforms();
             body.position = position;
             body.rotation = rotation;
             body.interpolation = RigidbodyInterpolation.Interpolate;
@@ -867,13 +1029,22 @@ namespace ThanhDV.CharacterMovement
                 return true;
             }
 
-            if (height > motor.Height && !float.IsInfinity(height))
-            {
-                CharacterTurns.FindInTheWay(this, height);
-            }
+            bool isSet;
+            motor.BeginInTheWay();
 
-            bool isSet = simulation.TrySetHeight(height);
-            motor.InTheWayOfTurns.Clear();
+            try
+            {
+                if (height > motor.Height && !float.IsInfinity(height))
+                {
+                    CharacterTurns.FindInTheWay(this, height);
+                }
+
+                isSet = simulation.TrySetHeight(height);
+            }
+            finally
+            {
+                motor.EndInTheWay();
+            }
 
             if (isSet)
             {
@@ -911,16 +1082,33 @@ namespace ThanhDV.CharacterMovement
         /// <param name="up">Also turns it, without looking for room. None, or one of no length, keeps the old one.</param>
         public void Teleport(Vector3 position, Vector3 up = default)
         {
+            _ = Awoken;
+            Physics.SyncTransforms();
+
+            // It is drawn between two ticks. What the game has written there counts all the same.
+            Teleport(position, up, IsClose(body.rotation, rotation) || IsClose(body.rotation, rotationBefore) ? rotation : transform.rotation);
+        }
+
+        private static bool IsClose(Quaternion a, Quaternion b)
+        {
+            float sign = Mathf.Sign(Quaternion.Dot(a, b));
+            return Mathf.Abs(a.x - sign * b.x) < 1e-5f && Mathf.Abs(a.y - sign * b.y) < 1e-5f && Mathf.Abs(a.z - sign * b.z) < 1e-5f && Mathf.Abs(a.w - sign * b.w) < 1e-5f;
+        }
+
+        private void Teleport(Vector3 position, Vector3 up, Quaternion from)
+        {
             Awoken.Teleport(position, up);
             drivenPosition = position;
             drivenVelocity = Vector3.zero;
             isPutThere = true;
             DesiredUp = KinematicMotor.IsDirection(up) ? motor.Up : DesiredUp;
-            Align(transform.rotation);
+            Align(from);
+            rotationBefore = rotation;
             hasTurned = false;
             motor.Position = position + centerOffset;
             Contact.IsGone = true;
             lastStep = progress = Vector3.zero;
+            hasJustStepped = false;
             jumpTimeLeft = 0f;
             airTime = float.PositiveInfinity;
             LastResult = default;
@@ -951,6 +1139,7 @@ namespace ThanhDV.CharacterMovement
                 LastStep = lastStep,
                 Progress = progress,
                 InputOfLastStep = inputOfLastStep,
+                HasJustStepped = hasJustStepped,
                 ActualDisplacement = LastResult.ActualDisplacement,
                 ResolvedVelocity = LastResult.ResolvedVelocity,
                 SupportNormal = LastResult.SupportNormal,
@@ -968,10 +1157,10 @@ namespace ThanhDV.CharacterMovement
 
         /// <inheritdoc cref="MovementSimulation.RestoreState"/>
         /// <remarks>
-        /// The collider is there at once. It is drawn there after the next tick: see <see cref="MovementRunner"/> for how to play
+        /// The collider and the Transform are there at once. See <see cref="MovementRunner"/> for how to play
         /// several. Not while disabled: enabling it drops all motion.
         /// </remarks>
-        public void RestoreState(in CharacterState state, Collider support = null)
+        public void RestoreState(in CharacterState state, Collider support = null, MovingPlatform platform = null)
         {
             MovementRunner.ThrowIfBusy();
             _ = Awoken;
@@ -980,7 +1169,7 @@ namespace ThanhDV.CharacterMovement
             // What has been written to a transform before that would go over the body later.
             Physics.SyncTransforms();
             MovementRunner.FindAllBodies();
-            simulation.RestoreState(state.Simulation, support);
+            simulation.RestoreState(state.Simulation, support, platform);
             rotation = StateValue.GetRotation(state.Rotation, nameof(state.Rotation));
             hasTurned = false;
             FollowHeight();
@@ -998,6 +1187,7 @@ namespace ThanhDV.CharacterMovement
             lastStep = state.LastStep;
             progress = state.Progress;
             inputOfLastStep = state.InputOfLastStep;
+            hasJustStepped = state.HasJustStepped;
             LastResult = new MovementResult
             {
                 ActualDisplacement = state.ActualDisplacement,
@@ -1014,8 +1204,12 @@ namespace ThanhDV.CharacterMovement
             LastTurn = state.LastTurn;
             PlatformVelocity = state.PlatformVelocity;
             PlatformTurnSpeed = state.PlatformTurnSpeed;
-            body.position = Position;
-            body.rotation = rotation;
+            rotationBefore = rotation;
+            WriteTransform();
+
+            // Otherwise what is written there would go over the body later, when that has gone on in ticks that are not drawn.
+            Physics.SyncTransforms();
+            WriteBody();
         }
 
         /// <inheritdoc cref="MovementSimulation.RestoreContacts"/>

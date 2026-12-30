@@ -8,6 +8,11 @@ namespace ThanhDV.CharacterMovement
     internal static class CharacterTurns
     {
         private static readonly List<CharacterMover> Others = new();
+        private static readonly List<CharacterMover> Near = new();
+        private static readonly List<CharacterMover> Passed = new();
+
+        /// <summary>For each two of them, by their order, whether they go through each other while they turn in this tick.</summary>
+        private static bool[] passes = Array.Empty<bool>();
 
         // Who turns first does not depend on who was created first.
         private static readonly Comparison<CharacterMover> ByPlace = (a, b) => CharacterContacts.ComparePlaces(a, a.Motor.Position, b, b.Motor.Position);
@@ -15,6 +20,7 @@ namespace ThanhDV.CharacterMovement
         public static void Solve(List<CharacterMover> movers)
         {
             bool isAnyTurning = false;
+            int count = movers.Count;
 
             foreach (CharacterMover mover in movers)
             {
@@ -27,6 +33,7 @@ namespace ThanhDV.CharacterMovement
             }
 
             movers.Sort(ByPlace);
+            Array.Clear(passes, 0, count * count);
 
             // Who is driven turns as it is told, before the others look whether there is room.
             foreach (CharacterMover mover in movers)
@@ -38,41 +45,56 @@ namespace ThanhDV.CharacterMovement
             }
 
             // All rules first. What they do, such as removing somebody, is done before anyone looks whether there is room.
-            for (int i = 0; i < movers.Count; i++)
+            for (int i = 0; i < count; i++)
             {
-                for (int k = i + 1; k < movers.Count; k++)
+                for (int k = i + 1; k < count; k++)
                 {
                     CharacterMover a = movers[i];
                     CharacterMover b = movers[k];
 
                     if ((IsInReach(a, b) || IsInReach(b, a)) && (a.AskRule(b) == CharacterContact.Pass || (CanMeet(a, b) && b.AskRule(a) == CharacterContact.Pass)))
                     {
-                        a.PassesInTurn.Add(b);
-                        b.PassesInTurn.Add(a);
+                        passes[i * count + k] = passes[k * count + i] = true;
                     }
                 }
             }
 
-            foreach (CharacterMover mover in movers)
+            for (int i = 0; i < count; i++)
             {
+                CharacterMover mover = movers[i];
+
                 if (!mover.IsThere || !mover.WantsToTurn)
                 {
                     continue;
                 }
 
-                List<KinematicMotor> inTheWay = mover.Motor.InTheWayOfTurns;
+                mover.Motor.BeginInTheWay();
 
-                foreach (CharacterMover other in movers)
+                for (int k = 0; k < count; k++)
                 {
                     // Who has come close only now has not been asked, so it is in the way for this tick.
-                    if (IsInReach(mover, other) && !mover.PassesInTurn.Contains(other))
+                    if (!passes[i * count + k] && IsInReach(mover, movers[k]))
                     {
-                        inTheWay.Add(other.Motor);
+                        mover.Motor.AddInTheWay(movers[k].Motor);
                     }
                 }
 
                 mover.Turn();
-                inTheWay.Clear();
+                mover.Motor.EndInTheWay();
+            }
+        }
+
+        /// <summary>For so many, before they are there, and not when they all turn or grow.</summary>
+        internal static void MakeRoom(int count)
+        {
+            KinematicMotor.MakeRoomInTheWay(count);
+            Others.Capacity = Mathf.Max(Others.Capacity, count);
+            Near.Capacity = Mathf.Max(Near.Capacity, count);
+            Passed.Capacity = Mathf.Max(Passed.Capacity, count);
+
+            if (passes.Length < count * count)
+            {
+                passes = new bool[count * count];
             }
         }
 
@@ -80,20 +102,30 @@ namespace ThanhDV.CharacterMovement
         public static void FindInTheWay(CharacterMover mover, float height)
         {
             MovementRunner.GetMovers(Others);
+            Near.Clear();
+            Passed.Clear();
+
+            foreach (CharacterMover other in Others)
+            {
+                if (IsInReach(mover, other, height))
+                {
+                    Near.Add(other);
+                }
+            }
+
+            Near.Sort(ByPlace);
             bool wasBusy = MovementRunner.IsBusy;
             MovementRunner.IsBusy = true;
 
             try
             {
-                foreach (CharacterMover other in Others)
+                // All rules first, as for a turn.
+                foreach (CharacterMover other in Near)
                 {
-                    float reach = height + other.Motor.Height;
-
-                    if (mover != other && (mover.Motor.Position - other.Motor.Position).sqrMagnitude < reach * reach && CanMeet(mover, other)
-                        && mover.AskRule(other) != CharacterContact.Pass && CanMeet(mover, other)
-                        && other.AskRule(mover) != CharacterContact.Pass && CanMeet(mover, other))
+                    // The rule may have sent it away before it is asked for it.
+                    if (IsInReach(mover, other, height) && (mover.AskRule(other) == CharacterContact.Pass || (CanMeet(mover, other) && other.AskRule(mover) == CharacterContact.Pass)))
                     {
-                        mover.Motor.InTheWayOfTurns.Add(other.Motor);
+                        Passed.Add(other);
                     }
                 }
             }
@@ -101,6 +133,18 @@ namespace ThanhDV.CharacterMovement
             {
                 MovementRunner.IsBusy = wasBusy;
             }
+
+            foreach (CharacterMover other in Others)
+            {
+                // Who has been put there only now has not been asked, so it is in the way.
+                if (IsInReach(mover, other, height) && !Passed.Contains(other))
+                {
+                    mover.Motor.AddInTheWay(other.Motor);
+                }
+            }
+
+            Near.Clear();
+            Passed.Clear();
 
             // Only who has been asked. Whom a rule has disabled or enabled just now is an obstacle like any other.
             Others.RemoveAll(other => !other.IsThere);
@@ -113,6 +157,13 @@ namespace ThanhDV.CharacterMovement
         {
             float reach = 1.5f * mover.Motor.Height + 0.5f * other.Motor.Height;
             return mover != other && mover.WantsToTurn && (mover.Motor.Position - other.Motor.Position).sqrMagnitude < reach * reach && CanMeet(mover, other);
+        }
+
+        /// <summary>Whether the first one may meet the other one when it grows to that height.</summary>
+        private static bool IsInReach(CharacterMover mover, CharacterMover other, float height)
+        {
+            float reach = height + other.Motor.Height;
+            return mover != other && (mover.Motor.Position - other.Motor.Position).sqrMagnitude < reach * reach && CanMeet(mover, other);
         }
 
         private static bool CanMeet(CharacterMover a, CharacterMover b)

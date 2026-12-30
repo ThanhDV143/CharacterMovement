@@ -89,7 +89,7 @@ namespace ThanhDV.CharacterMovement.Tests
             }
         }
 
-        private static int CountProbes() => Resources.FindObjectsOfTypeAll<CapsuleCollider>().Count(capsule => capsule.name.EndsWith("PenetrationProbe"));
+        private static int CountProbes() => Resources.FindObjectsOfTypeAll<CapsuleCollider>().Where(capsule => capsule.name.EndsWith("PenetrationProbe")).Select(capsule => capsule.gameObject).Distinct().Count();
 
         [Test]
         public void Character_FollowsItsObject_IntoAnotherPhysicsScene()

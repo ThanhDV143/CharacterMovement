@@ -79,7 +79,7 @@ namespace ThanhDV.CharacterMovement.Tests
             CreateBox(new Vector3(1f, 0f, 0f) + lean * new Vector3(10f, -0.5f, 0f), new(20f, 1f, 4f), lean);
         }
 
-        [Test]
+        [Test, Pairwise]
         public void Distance_IsExactOnTheGround([Values("flat", "step", "stairs")] string course, [Values(30, 50, 60)] int rate, [Values] GravityMode gravity)
         {
             CreateBox(new(0f, -2f, 0f), new(30f, 4f, 4f));
@@ -103,7 +103,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>As for walking, the speed counts along the surface: up, down or across a slope the way is as long as on the flat.</summary>
-        [Test]
+        [Test, Pairwise]
         public void Distance_CountsAlongASlope([Values(30f, 45f)] float degrees, [Values("up", "down", "across")] string way, [Values(30, 50, 60)] int rate,
             [Values] GravityMode gravity)
         {

@@ -17,7 +17,6 @@ namespace ThanhDV.CharacterMovement.Tests
     {
         private static readonly Vector3 Origin = new(300f, 0f, -300f);
         private readonly List<GameObject> created = new();
-        private float fixedDeltaTime;
         private PlayableGraph graph;
 
         [DefaultExecutionOrder(-1000)]
@@ -38,17 +37,12 @@ namespace ThanhDV.CharacterMovement.Tests
             private void LateUpdate() => Frame?.Invoke();
         }
 
-        [SetUp]
-        public void SetUp()
-        {
-            fixedDeltaTime = Time.fixedDeltaTime;
-        }
-
         [TearDown]
         public void TearDown()
         {
             Time.timeScale = 1f;
-            Time.fixedDeltaTime = fixedDeltaTime;
+            // What was read would be a little less each time in Unity 6.
+            Time.fixedDeltaTime = 0.02f;
 
             if (graph.IsValid())
             {
@@ -529,7 +523,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         [UnityTest]
-        public IEnumerator PlatformThatIsGone_DropsTheRider([Values("disabled", "inactive", "destroyed")] string way)
+        public IEnumerator PlatformThatIsGone_LetsTheRiderGoOn([Values("disabled", "inactive", "destroyed")] string way)
         {
             MovingPlatform platform = CreatePlatform(Vector3.zero, new(6f, 1f, 6f));
             CharacterMover mover = CreateMover(Vector3.zero);
@@ -548,7 +542,7 @@ namespace ThanhDV.CharacterMovement.Tests
             {
                 case "disabled": platform.enabled = false; break;
                 case "inactive": platform.gameObject.SetActive(false); break;
-                default: Object.Destroy(platform.gameObject); break;
+                default: Object.DestroyImmediate(platform.gameObject); break;
             }
 
             yield return WaitTicks(1);
@@ -556,7 +550,10 @@ namespace ThanhDV.CharacterMovement.Tests
             yield return WaitTicks(5);
 
             Assert.AreEqual(way == "disabled", mover.IsGrounded);
-            Assert.AreEqual(x, mover.GetComponent<Rigidbody>().position.x, 1e-4f);
+
+            // A platform that is only no platform any more is ground that stands still.
+            float way5 = way == "disabled" ? 0f : 5f * Time.fixedDeltaTime;
+            Assert.AreEqual(x + way5, mover.GetComponent<Rigidbody>().position.x, 1e-4f);
             Assert.AreEqual(Vector3.zero, mover.PlatformVelocity);
         }
 

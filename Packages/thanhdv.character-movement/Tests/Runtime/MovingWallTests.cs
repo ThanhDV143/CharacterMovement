@@ -15,7 +15,6 @@ namespace ThanhDV.CharacterMovement.Tests
         private const float Radius = 0.4f;
         private static readonly Vector3 Origin = new(-300f, 0f, 300f);
         private readonly List<GameObject> created = new();
-        private float fixedDeltaTime;
 
         [DefaultExecutionOrder(-1000)]
         private sealed class Driver : MonoBehaviour
@@ -37,7 +36,6 @@ namespace ThanhDV.CharacterMovement.Tests
         [SetUp]
         public void SetUp()
         {
-            fixedDeltaTime = Time.fixedDeltaTime;
             Time.timeScale = 10f;
         }
 
@@ -45,7 +43,8 @@ namespace ThanhDV.CharacterMovement.Tests
         public void TearDown()
         {
             Time.timeScale = 1f;
-            Time.fixedDeltaTime = fixedDeltaTime;
+            // What was read would be a little less each time in Unity 6.
+            Time.fixedDeltaTime = 0.02f;
 
             foreach (GameObject go in created)
             {

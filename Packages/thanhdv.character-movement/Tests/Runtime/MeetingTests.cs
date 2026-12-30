@@ -19,7 +19,7 @@ namespace ThanhDV.CharacterMovement.Tests
         private static void Tick(MovingPlatform platform, Vector3 to, Action move)
         {
             platform.MoveTo(to, Quaternion.identity);
-            MovingPlatform.BeginTick();
+            MovingPlatform.BeginTick(new System.Collections.Generic.List<MovingPlatform>(), default);
             platform.Tick(++ticks);
 
             try
@@ -326,7 +326,7 @@ namespace ThanhDV.CharacterMovement.Tests
             KinematicMotor motor = new(PhysicsScene, 0.4f, Height, Vector3.up * (1.1165f + 1f / rate));
             MovementResult result = default;
             ramp.MoveTo(Vector3.left * (5f / rate), box.transform.rotation);
-            MovingPlatform.BeginTick();
+            MovingPlatform.BeginTick(new System.Collections.Generic.List<MovingPlatform>(), default);
             ramp.Tick(++ticks);
             result = motor.Move(new MovementRequest { SelfVelocity = Vector3.down * 6f }, 1f / rate);
             MovingPlatform.EndTick();
@@ -483,7 +483,7 @@ namespace ThanhDV.CharacterMovement.Tests
                         walls[i].MoveTo(origin + closing[i].Center + closing[i].Velocity * (Duration * step / steps), walls[i].transform.rotation);
                     }
 
-                    MovingPlatform.BeginTick();
+                    MovingPlatform.BeginTick(new System.Collections.Generic.List<MovingPlatform>(), default);
                     ticks++;
 
                     foreach (MovingPlatform wall in walls)
@@ -513,7 +513,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>Two walls close on the character from both sides, narrower at one end. It is squeezed out as far as they need.</summary>
-        [Test]
+        [Test, Pairwise]
         public void TwoWalls_SqueezeTheCharacterOut([Values(8f, 15f, 30f, 60f, 90f)] float between, [Values(-1f, 1f)] float side,
             [Values(0.05f, 0.1f, 0.2f)] float push)
         {
@@ -536,7 +536,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
             Physics.SyncTransforms();
             MovementResult result = default;
-            MovingPlatform.BeginTick();
+            MovingPlatform.BeginTick(new System.Collections.Generic.List<MovingPlatform>(), default);
             ticks++;
             walls[0].Tick(ticks);
             walls[1].Tick(ticks);

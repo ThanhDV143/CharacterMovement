@@ -271,7 +271,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>The step counts from where the slope ends in front of it, no matter how much lower the round bottom is.</summary>
-        [Test]
+        [Test, Pairwise]
         public void StepAtTheEndOfASlope_IsClimbed_UpToTheLimit([Values(10f, 30f, 49f, -20f, -45f)] float angle, [Values(0.1f, 0.18f, 0.29f, 0.32f)] float step, [Values(0.2f, 2f)] float length, [Values("boxes", "mesh", "mesh, other diagonal")] string shape)
         {
             float rise = Mathf.Tan(angle * Mathf.Deg2Rad) * length;
@@ -320,7 +320,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>A bank leaves the way free a step higher, like a step does. It still only takes the part of a walk that leads into it.</summary>
-        [Test]
+        [Test, Pairwise]
         public void BankOfATerrain_DoesNotCutAWalkShort([Values(0f, 0.4f, 0.667f)] float grade, [Values(55f, 60f, 75f)] float bank, [Values(5f, 10f, 25f)] float heading)
         {
             const int Size = 129;

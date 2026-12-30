@@ -9,7 +9,7 @@ Kinematic character movement for 3D games in Unity, for players and bots.
 - Dashes, charges and root motion
 - Crouching, impulses, wind, any up direction and gravity
 - State that can be saved, restored and played again, for network games
-- No garbage per tick
+- No garbage per tick, once the buffers are large enough (see [Known issues](#known-issues))
 
 ## Requirements
 Unity 2022.3 or Unity 6.3. All tests run on 2022.3.62f2 and 6000.3.27f2.
@@ -88,6 +88,24 @@ private void FixedUpdate()
 
 Or set **Source** to an object that an animation moves.
 
+Who comes onto a platform is taken along as fast as the character could brake: at 40 m/s² a platform at 6 m/s has it after 0.15 s. The same goes for who leaves it for other ground, and slides out there. Then it stands still on the platform, however that moves. A wall in the way ends such a slide.
+
+`Velocity` is as seen from the platform. For animations use `OwnVelocity`, what the character does by itself: who is held by a wall while a belt runs below has a velocity, but does not walk.
+
+A platform below another one in the hierarchy rides on it. Where it stands there is what its Transform says seen from the other one, when it is switched on or gets that parent. Platforms that others stand on in the hierarchy must not be mirrored by a negative scale, nor scaled unevenly where something below them is turned. A Transform is drawn between two ticks, or stays behind in ticks that are not drawn. To change the parent while playing and keep the real place, with who stands on it, use the method of the platform:
+
+```csharp
+deck.SetParent(ferry.transform);
+```
+
+`Position` and `Rotation` tell where a platform is after the last tick, wherever it is drawn.
+
+A platform or a character whose object is switched off is an object like any other: it stands where it was after its last tick (switched off by a `ContactRule`, where it is in that tick), and goes along with what it is below of. On again it starts from where its Transform is by then, at rest. To put it elsewhere, for example into a pool, switch it off first and then write its Transform, or use `Teleport`. What is written to its Transform right before it is switched off is lost. `CaptureState` and `RestoreState` of a platform that is off save and put back its place, and leave it off.
+
+Colliders and children of a platform may be changed at any time. Two changes show nowhere: a collider that is switched off and on again before the next tick, and a mesh that is changed in place. Call `RefreshColliders` after those, otherwise ticks that are played again may differ in the last digits.
+
+After ticks that are not drawn, the Transforms of platforms may stand elsewhere until the next drawn tick. So do not place anything by them there. Nor move a platform or a character that is on by its Transform there: use `MoveTo` or `Teleport`, because Unity 2022 and Unity 6 take such a move over at different times. While a platform is on, it sets the center of mass and the inertia of its body, and gives back what was there when it is switched off. The same goes for characters.
+
 ### Characters that meet
 They block each other unless a rule says otherwise:
 
@@ -112,6 +130,8 @@ mover.AddImpulse(Vector3.up * 8f);
 
 Who jumps or walks off a moving platform goes on with its speed, and lands on it where it jumped. To switch that off, clear **Keep Platform Velocity** in the Inspector.
 
+The same goes when the platform is gone under the character: switched off, destroyed, or let through, for example with `Physics.IgnoreCollision`.
+
 ### Landing
 ```csharp
 private void FixedUpdate()
@@ -129,13 +149,38 @@ For a character they are like walls. The script `PushRigidbodies` in the sample 
 ### Another scene
 A character that is moved to another scene goes on there, also when that has physics of its own. Unity switches it off and on for that, which drops its motion. To keep it, call `CaptureState` before and `RestoreState` after.
 
+### Play again
+`CaptureState` and `RestoreState` save a character and put it back. The same ticks then give exactly the same result, when all of this is the same as well: the build, the Unity version and the kind of device, the state of the world, input and tick length, the answers of `ContactRule`, and how often physics steps and frames are drawn in between.
+
+A tick that the game plays itself with `MovementRunner.Step` in `FixedUpdate` leaves the last move to the physics step that follows, so that it is drawn sliding. In a physics scene that the game steps itself, that step may have been made already, for example within its `OnTriggerEnter`: pass `isLast: false` there, then the bodies are in place at once and the next drawn tick draws them.
+
+One thing is left out: a platform with a Rigidbody of the game somewhere below it in the hierarchy may come out different in the last digits. Keep such a body out of that hierarchy. A part with a **Moving Platform** of its own is fine.
+
+Two characters that start at exactly the same place and are alike in all else go apart to the side that the order of their creation gives. When a game may create them in another order later, give each one a number that stays the same:
+
+```csharp
+mover.TieBreaker = playerId;
+```
+
+A state does not hold the collider that the character stands on, as a state is made of values only. Save `Support` and `SupportPlatform` with it and hand them in again: `mover.RestoreState(state, support, platform)`. Left out, whatever lies at the same height now counts as what it stood on.
+
+`RestoreState` puts the Transform there at once, and with that of a platform all platforms and characters below it. The states of the platforms may be put back in any order, and those of the characters after them. A character that is told what it stood on may come first as well. Which platforms are switched on, and what their parents are, is for the game to put back, before the states.
+
+A character stands on one platform, also when others lie in exactly the same place, and stays with it as long as that bears it. When that one goes, the others are new ground. Which of several it comes down on is told by where they are, how they move in that tick and by their shape; only for those that are alike in all of that, by the order in which they were created. Meshes count as alike when they have the same size and the same number of corners and cannot be read (**Read/Write** is off in their import settings). For decks that shall stand in for each other, use one platform and exchange its parts.
+
 ## Left to the game
 - Camera, animation, turning the model, input
 - Sending state over the network
 
 ## Known issues
 - Only capsules along the Y axis, and only 3D physics.
-- Fast runs down stairs steeper than Max Slope Angle may leave the ground for a tick.
+- Buffers grow, which makes garbage in that tick, when there is more than ever before of these: pairs of characters close together (from 4096 on), colliders around one character (from 4096 on), and parts of one platform (above 4096).
+- Unity makes a small object for each collider when a script meets it for the first time, so the first touch of a collider makes garbage once. To have that while loading, call `GetComponentsInChildren<Collider>(true)` on the level.
+- In the Unity Editor the first ticks after it was opened make a little garbage once, where functions of Unity are called for the first time. A build with IL2CPP makes none there.
+- A character that is enabled within a `ContactRule` makes garbage in that tick and the next when there is no room for it yet. The room grows with the most characters that were ever enabled at once, so for a pool, enable all of them together once while loading.
+- Who jumps off a platform next to a rigidbody that rides on it keeps the speed that this body had before the physics step. When the physics stops or turns the body in that same tick, that may be too much.
+- When everyone in a crowd pushes, a door that is too narrow for all that come at once can hold them there for good.
+- Who runs down stairs so fast that they fall away by about Step Height in one tick leaves the ground and flies until it lands. With 0.3 m and 50 ticks per second that begins at about 14 m/s downwards: a run of 12 m/s on stairs of 51°, or of 24 m/s on stairs of 30°.
 
 ## Changelog
 See [CHANGELOG.md](CHANGELOG.md).

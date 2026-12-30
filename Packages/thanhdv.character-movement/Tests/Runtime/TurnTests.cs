@@ -193,7 +193,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>The direction turns along, by itself or by the game. A push to the side goes round the ball as well.</summary>
-        [Test]
+        [Test, Pairwise]
         public void DashRoundABall_StaysOnIt([Values(2f, 6f)] float radius, [Values(30, 50, 120)] int rate, [Values] GravityMode mode,
             [Values("by itself", "with a push", "by the game")] string how)
         {

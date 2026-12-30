@@ -54,6 +54,9 @@ namespace ThanhDV.CharacterMovement
         /// <summary>It has moved the character already.</summary>
         public bool IsDriving;
 
+        /// <summary>Not led by the ground. Then the speed that a platform has given counts as its own.</summary>
+        public bool HasBegunInTheAir;
+
         /// <summary>The part of the velocity that does not come from the phase.</summary>
         public Vector3 SideVelocity;
 
@@ -95,12 +98,35 @@ namespace ThanhDV.CharacterMovement
         public MotorState Motor;
         public PhaseState Phase;
 
+        /// <summary>What it does by itself: walks, jumps, falls, or is led by a phase.</summary>
+        public Vector3 OwnVelocity;
+
+        /// <summary>What the ground has given it so far. In the world it goes as fast as both together.</summary>
+        public Vector3 GivenVelocity;
+
+        /// <summary>That is as fast as the ground, and stays so however fast that gets.</summary>
+        public bool IsSettled;
+
+        /// <summary>How far above its ground it is. Less than what counts as standing.</summary>
+        public float WayToSupport;
+
+        /// <summary>How fast that went. Zero in the air.</summary>
+        public Vector3 GroundVelocity;
+
         /// <inheritdoc cref="CharacterMover.Velocity"/>
-        public Vector3 Velocity;
+        public Vector3 Velocity
+        {
+            readonly get => OwnVelocity + (GivenVelocity - GroundVelocity);
+            set => OwnVelocity = value - (GivenVelocity - GroundVelocity);
+        }
+
         public Vector3 Gravity;
 
         /// <summary>Whether it stood on something. On what, the game has to say: see <see cref="CharacterMover.Support"/>.</summary>
         public bool HasSupport;
+
+        /// <summary>Whether that belonged to a platform. On which, the game may say: see <see cref="CharacterMover.SupportPlatform"/>.</summary>
+        public bool IsOnPlatform;
         public Vector3 SupportNormal;
 
         /// <summary>Of what it stood on in the last tick that left it on the ground. Zero before that, as the next one.</summary>
@@ -112,9 +138,6 @@ namespace ThanhDV.CharacterMovement
         /// <summary>The speed asked for in the last tick that began on the ground counts in the air.</summary>
         public bool HasLastGroundSpeed;
         public float LastGroundSpeed;
-
-        /// <summary>What it still has of the speed of the platform that it has left. Part of <see cref="Velocity"/>. Zero on the ground.</summary>
-        public Vector3 KeptVelocity;
 
         /// <summary>See <see cref="CharacterMover.AddAcceleration"/> and <see cref="CharacterMover.AddImpulse"/>.</summary>
         public Vector3 PendingAcceleration;
@@ -131,28 +154,37 @@ namespace ThanhDV.CharacterMovement
         public bool HasTurned;
         public bool StoodBeforeTurn;
         public Vector3 VelocityBeforeTurn;
+        public Vector3 GivenBeforeTurn;
+        public Vector3 GroundBeforeTurn;
+        public Vector3 UpBeforeTurn;
 
         internal readonly void Check(float radius)
         {
             Motor.Check(radius);
             Phase.Check();
-            StateValue.CheckFinite(Velocity, nameof(Velocity));
+            StateValue.CheckFinite(OwnVelocity, nameof(OwnVelocity));
+            StateValue.CheckFinite(GivenVelocity, nameof(GivenVelocity));
+            StateValue.CheckFinite(GroundVelocity, nameof(GroundVelocity));
+            StateValue.CheckFinite(WayToSupport, nameof(WayToSupport));
             StateValue.CheckFinite(Gravity, nameof(Gravity));
             StateValue.CheckFinite(SupportNormal, nameof(SupportNormal));
             StateValue.CheckFinite(LastGroundNormal, nameof(LastGroundNormal));
             StateValue.CheckFinite(JumpedOffNormal, nameof(JumpedOffNormal));
             StateValue.CheckFinite(LastGroundSpeed, nameof(LastGroundSpeed));
-            StateValue.CheckFinite(KeptVelocity, nameof(KeptVelocity));
             StateValue.CheckFinite(PendingAcceleration, nameof(PendingAcceleration));
             StateValue.CheckFinite(PendingImpulse, nameof(PendingImpulse));
             StateValue.CheckFinite(VelocityBeforeTurn, nameof(VelocityBeforeTurn));
+            StateValue.CheckFinite(GivenBeforeTurn, nameof(GivenBeforeTurn));
+            StateValue.CheckFinite(GroundBeforeTurn, nameof(GroundBeforeTurn));
+            StateValue.CheckFinite(UpBeforeTurn, nameof(UpBeforeTurn));
             StateValue.Check(LastPhaseId >= Phase.Id, nameof(LastPhaseId));
         }
     }
 
     /// <summary>
     /// All that a <see cref="CharacterMover"/> keeps from one tick to the next, what the game has set until changed, and what the last
-    /// tick has told. Not in it: <see cref="CharacterMover.ContactRule"/>, <see cref="CharacterMover.JumpTolerance"/> and the settings.
+    /// tick has told. Not in it: <see cref="CharacterMover.ContactRule"/>, <see cref="CharacterMover.TieBreaker"/>,
+    /// <see cref="CharacterMover.JumpTolerance"/> and the settings.
     /// </summary>
     public struct CharacterState
     {
@@ -186,6 +218,9 @@ namespace ThanhDV.CharacterMovement
         public Vector3 LastStep;
         public Vector3 Progress;
         public Vector3 InputOfLastStep;
+
+        /// <summary>The last step was in the last tick.</summary>
+        public bool HasJustStepped;
 
         /// <summary>Of <see cref="CharacterMover.LastResult"/>. What that stood on comes from <see cref="SimulationState.HasSupport"/>.</summary>
         public Vector3 ActualDisplacement;
@@ -248,10 +283,18 @@ namespace ThanhDV.CharacterMovement
         /// <summary>It was put somewhere else since the last tick. In the next one it takes nobody along.</summary>
         public bool LeavesRiders;
 
+        /// <summary>Where its transform stood when Unity worked out last where its colliders are within the body. That differs by rounding errors.</summary>
+        public Vector3 ShapePosition;
+
+        /// <inheritdoc cref="ShapePosition"/>
+        public Quaternion ShapeRotation;
+
         internal readonly void Check()
         {
             StateValue.CheckFinite(Position, nameof(Position));
             StateValue.GetRotation(Rotation, nameof(Rotation));
+            StateValue.CheckFinite(ShapePosition, nameof(ShapePosition));
+            StateValue.GetRotation(ShapeRotation, nameof(ShapeRotation));
 
             if (HasMount)
             {

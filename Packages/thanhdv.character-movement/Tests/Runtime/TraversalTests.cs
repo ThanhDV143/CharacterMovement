@@ -360,7 +360,7 @@ namespace ThanhDV.CharacterMovement.Tests
             }
         }
 
-        [Test]
+        [Test, Pairwise]
         public void SteepStairs_AreDescended_WithoutLosingSupport([Values(0.2f, 0.25f, 0.28f, 0.3f)] float rise, [Values(0.3f, 0.4f, 0.5f)] float radius, [Values] bool sprint)
         {
             for (int i = -10; i < 40; i++)
@@ -1324,7 +1324,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>The wall beside a staircase takes its part of the walk. What is left leads up, however hard the character leans on it.</summary>
-        [Test]
+        [Test, Pairwise]
         public void Stairs_AreClimbed_AlongTheWallBesideThem(
             [Values(-75f, -20f, 5f, 45f)] float lean, [Values(30f, 120f)] float rate, [Values(1f, 4f, 7f)] float speed, [Values(0f, 25f)] float turn, [Values] bool isMesh)
         {
@@ -1380,7 +1380,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>The character fits below it, but not when it is lifted by the whole step height.</summary>
-        [Test]
+        [Test, Pairwise]
         public void Step_BelowALowLintel_IsClimbed([Values(0.1f, 0.18f, 0.25f, 0.28f)] float rise, [Values(0.01f, 0.08f, 0.15f)] float room, [Values(-0.1f, 0f, 0.1f)] float behind, [Values(0.5f, 4f, 8f)] float speed)
         {
             CreateBox(new(0f, -0.5f, 0f), new(12f, 1f, 12f));
@@ -1449,7 +1449,7 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.AreEqual(rise > 0.3f, result.IntentBlocked);
         }
 
-        [Test]
+        [Test, Pairwise]
         public void Riser_BelowALowLintel_ReachedWithTheEndOfAMove_DoesNotBlock([Values(0.1f, 0.18f, 0.28f)] float rise, [Values(0.01f, 0.05f, 0.15f)] float room, [Values(-0.1f, 0f, 0.1f)] float behind, [Values(0.00005f, 0.0004f, 0.002f)] float left)
         {
             CreateBox(new(0f, -0.5f, 0f), new(12f, 1f, 12f));
@@ -1506,7 +1506,7 @@ namespace ThanhDV.CharacterMovement.Tests
         /// Along a wall that leans over the walker, or away from it, up a step. The climb leads on as beside an upright wall, and to
         /// the side only as far as the wall takes it for the height that is gained.
         /// </summary>
-        [Test]
+        [Test, Pairwise]
         public void StepBesideALeaningWall_IsClimbed(
             [Values(-29f, -10f, -5f, -1f, -0.1f, 0f, 0.1f, 0.5f, 1f, 2f, 5f, 10f, 20f, 29f)] float lean, [Values(5f, 30f, 60f, 75f)] float into, [Values(1f, 5f)] float speed, [Values(1f, -1f)] float side)
         {

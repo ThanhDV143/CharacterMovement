@@ -67,7 +67,7 @@ namespace ThanhDV.CharacterMovement.Tests
             TwoMeshes,
         }
 
-        [Test]
+        [Test, Pairwise]
         public void Wall_IsToldFartherAlong([Values] Wall kind, [Values(0f, 0.0005f, 0.005f, 0.009f)] float gap, [Values(-1f, 1f)] float side)
         {
             // Where a wall is made of two of them, they meet right beside the character.

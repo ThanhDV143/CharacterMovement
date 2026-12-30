@@ -299,7 +299,7 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.AreEqual(-speed * DeltaTime * ticks, rider.Position.x, 0.01f);
         }
 
-        [Test]
+        [Test, Pairwise]
         public void StepsAndRamps_OnATurningPlatform_AreClimbed([Values("steps", "steps below a lintel", "ramp")] string kind, [Values(0.4f, -1.8f, 5f)] float degrees, [Values(0.1f, 0.5f, 1f)] float input, [Values(1, 4)] int segments)
         {
             Rigidbody platform = CreatePlatform((new Vector3(-3f, 0.1f, 0f), new Vector3(4f, 0.2f, 12f)), (new Vector3(-3.5f, 0.3f, 0f), new Vector3(3f, 0.2f, 12f)));

@@ -24,8 +24,38 @@ namespace ThanhDV.CharacterMovement
 
         private int turnQueries;
 
-        /// <summary>Characters that this one neither turns nor grows into. They are not found by queries, see <see cref="LeavesMoversAside"/>.</summary>
-        internal List<KinematicMotor> InTheWayOfTurns { get; } = new();
+        /// <summary>
+        /// Characters that one neither turns nor grows into. They are not found by queries, see <see cref="LeavesMoversAside"/>. All share
+        /// the list, and those of the one that began last are at the end.
+        /// </summary>
+        private static readonly List<KinematicMotor> InTheWay = new(64);
+
+        private int firstInTheWay = int.MaxValue;
+
+        /// <summary>Before they come together, so that none of the lists grows then.</summary>
+        internal static void MakeRoomInTheWay(int count)
+        {
+            if (InTheWay.Capacity < count)
+            {
+                InTheWay.Capacity = count;
+            }
+        }
+
+        internal void BeginInTheWay()
+        {
+            firstInTheWay = InTheWay.Count;
+        }
+
+        internal void AddInTheWay(KinematicMotor other)
+        {
+            InTheWay.Add(other);
+        }
+
+        internal void EndInTheWay()
+        {
+            InTheWay.RemoveRange(firstInTheWay, InTheWay.Count - firstInTheWay);
+            firstInTheWay = int.MaxValue;
+        }
 
         /// <summary>From the center to the upper end of the line in the middle of the capsule.</summary>
         internal Vector3 HalfSpine => capOffset;
@@ -177,8 +207,9 @@ namespace ThanhDV.CharacterMovement
                 }
             }
 
-            foreach (KinematicMotor other in InTheWayOfTurns)
+            for (int i = firstInTheWay; i < InTheWay.Count; i++)
             {
+                KinematicMotor other = InTheWay[i];
                 Vector3 apart = pivot + up * (0.5f * (low + high)) - other.Position;
                 float distance = Radius + growth + TurnMargin + other.Radius;
 

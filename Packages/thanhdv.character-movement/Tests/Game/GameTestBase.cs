@@ -16,7 +16,6 @@ namespace ThanhDV.CharacterMovement.Tests.Game
         protected const uint Any = uint.MaxValue;
         protected static readonly Vector3 Origin = new(-60f, 0f, 60f);
         private readonly List<GameObject> created = new();
-        private float fixedDeltaTime;
 
         [DefaultExecutionOrder(-1000)]
         private sealed class Driver : MonoBehaviour
@@ -28,7 +27,6 @@ namespace ThanhDV.CharacterMovement.Tests.Game
         [SetUp]
         public void KeepTime()
         {
-            fixedDeltaTime = Time.fixedDeltaTime;
             Time.timeScale = 10f;
         }
 
@@ -36,7 +34,8 @@ namespace ThanhDV.CharacterMovement.Tests.Game
         public void CleanUp()
         {
             Time.timeScale = 1f;
-            Time.fixedDeltaTime = fixedDeltaTime;
+            // What was read would be a little less each time in Unity 6.
+            Time.fixedDeltaTime = 0.02f;
             created.Where(go => go != null).ToList().ForEach(Object.DestroyImmediate);
             created.Clear();
         }

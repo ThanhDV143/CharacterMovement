@@ -6,7 +6,7 @@ namespace ThanhDV.CharacterMovement
     // What was in the way in the last move.
     internal sealed partial class KinematicMotor
     {
-        private const int MaxContacts = 8;
+        internal const int MaxContacts = 8;
 
         /// <summary>Cosine. One face is told once, however often the move meets it.</summary>
         private const float SameContact = 0.999f;

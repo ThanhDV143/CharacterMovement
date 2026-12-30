@@ -223,7 +223,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>On steep stairs a wide capsule rests on an edge several treads above the one below its middle.</summary>
-        [Test]
+        [Test, Pairwise]
         public void SteepStairs_AreDescended_WithoutAPush(
             [Values("0.2 0.222 0.4 0.3 30", "0.2 0.222 0.4 0.3 50", "0.2 0.222 0.4 0.3 120", "0.22 0.245 0.4 0.3 30", "0.18 0.2 0.4 0.3 60", "0.25 0.245 0.5 0.35 50", "0.31 0.245 0.3 0.3 30", "0.17 0.2 0.3 0.3 50", "0.19 0.175 0.43 0.4 103",
                 "0.2 0.23 0.4 0.3 50", "0.2 0.247 0.4 0.3 50", "0.2 0.286 0.4 0.3 50", "0.2 0.286 0.5 0.3 50")] string stairs,
@@ -271,7 +271,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>The treads end in the air before they reach the bank. The capsule rests on their ends.</summary>
-        [Test]
+        [Test, Pairwise]
         public void Stairs_ThatEndBesideTheBank_AreDescended_WithoutAPush(
             [Values("0.6", "0.7", "0.8 0.6", "0.6 1.5", "1.5 1.5 0.7")] string ends, [Values(60f, 75f)] float angle, [Values(15f, 45f)] float heading, [Values(30f, 50f, 120f)] float rate)
         {
@@ -290,7 +290,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>As high as a sloped kerb: rays level with the capsule pass over it, since it leads down with the stairs.</summary>
-        [Test]
+        [Test, Pairwise]
         public void Stairs_BesideALowBank_AreDescended_WithoutAPush([Values(0.25f, 0.4f)] float height, [Values(52f, 60f, 75f)] float angle, [Values(0f, 15f)] float heading, [Values(30f, 50f, 120f)] float rate)
         {
             CreateStairs();
@@ -307,7 +307,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>A gap in the floor beside a bank, so narrow that the round bottom hardly sinks into it.</summary>
-        [Test]
+        [Test, Pairwise]
         public void Notch_BesideABank_IsNotSteeredAround([Values(0f, 10f, 25f, 40f, -10f, -25f, -40f)] float slope, [Values(0.06f, 0.1f)] float width, [Values(30f, 50f, 120f)] float rate, [Values] bool hasSides)
         {
             Quaternion rotation = Quaternion.AngleAxis(slope, Vector3.forward);
@@ -363,7 +363,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>The bank goes on, the stairs do not: past their last edge there is nothing to keep to.</summary>
-        [Test]
+        [Test, Pairwise]
         public void SteepStairs_ThatEnd_AreLeft([Values(1, 2, 3, 5, 8)] int count, [Values(30f, 60f)] float rate, [Values(0f, 25f)] float heading, [Values] bool withBank,
             [Values] bool isWide)
         {
@@ -605,7 +605,7 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.Less(Vector3.ProjectOnPlane(simulation.Position - position, Vector3.up).magnitude, MaxPush);
         }
 
-        [Test]
+        [Test, Pairwise]
         public void StandingAtFootOfBank_JumpsFromTheFirstTick(
             [Values(0.004f, 0.009f, 0.0098f)] float drop, [Values(52f, 60f, 80f)] float angle, [Values(0f, 20f, 47f)] float slope, [Values(0f, 0.35f)] float stepHeight,
             [Values(30f, 120f)] float rate, [Values] bool oneCollider)
@@ -637,7 +637,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>Whoever stands gets down to the floor at once, wherever the input points, and by the short way.</summary>
-        [Test]
+        [Test, Pairwise]
         public void StartingToWalkAtFootOfBank_SettlesOnTheFloor(
             [Values(0f, 20f)] float slope, [Values(0f, 15f, 90f, 165f)] float heading, [Values(0.002f, 0.1f)] float input, [Values(0f, 0.35f)] float stepHeight)
         {
@@ -654,7 +654,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>The flatter the crease of two banks, the farther aside the floor below is reached. The character slides there instead of jumping aside.</summary>
-        [Test]
+        [Test, Pairwise]
         public void SettlingInCreaseOfBanks_DoesNotPush(
             [Values(120f, 146f, 163f, 169f, 173f)] float turn, [Values(0.004f, 0.007f, 0.009f)] float gap, [Values] bool oneCollider, [Values(0f, 0.35f)] float stepHeight)
         {
@@ -670,7 +670,7 @@ namespace ThanhDV.CharacterMovement.Tests
         }
 
         /// <summary>A collider of several faces tells of one at a time, so creeping along them must not lose the floor.</summary>
-        [Test]
+        [Test, Pairwise]
         public void CreepingIntoCornerOfOneMesh_StaysOnTheFloor(
             [Values(22f, 41f)] float slope, [Values(0f, 45f, 90f, 135f, 180f, 225f, 270f, 315f)] float downhill, [Values(0f, 90f, 180f, 270f)] float heading,
             [Values(30f, 120f)] float rate)
