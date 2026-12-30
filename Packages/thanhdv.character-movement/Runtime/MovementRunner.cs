@@ -10,7 +10,7 @@ namespace ThanhDV.CharacterMovement
     /// <para>To play ticks again: put the world back, then the platforms in any order, then the characters, each with its RestoreState.
     /// A character that is told what it stood on may come before them. Then for each tick give the same input as before and call
     /// <see cref="Step(PhysicsScene, float, bool)"/>.
-    /// What <see cref="MovingPlatform.Source"/> follows does not go back, so use <see cref="MovingPlatform.MoveTo"/> instead.
+    /// What <see cref="MovingPlatform.Source"/> follows does not go back, so clear it and use <see cref="MovingPlatform.MoveTo"/> instead.
     /// Objects that are enabled, disabled or get another parent lose their motion, so do that before restoring.</para>
     /// </summary>
     public static class MovementRunner
@@ -64,9 +64,9 @@ namespace ThanhDV.CharacterMovement
         /// <param name="deltaTime">In seconds. For the same result, the same as when the tick was played first.</param>
         /// <param name="isLast">
         /// False when another tick follows before anything is drawn: all bodies stand at the end of it at once, but are not drawn there.
-        /// The last one, when called from a FixedUpdate, is drawn sliding from its start to its end as usual. The physics step that
+        /// The last one, when called in fixed time, is drawn sliding from its start to its end as usual. The physics step that
         /// follows moves the bodies then. Where Unity does not make that step, as in a physics scene of its own, the game has to, or
-        /// passes false. Outside of a FixedUpdate, and after the physics step of Unity (a <c>WaitForFixedUpdate</c>, an <c>OnTriggerEnter</c>),
+        /// passes false. Outside of fixed time, and after the physics step of Unity (a <c>WaitForFixedUpdate</c>, an <c>OnTriggerEnter</c>),
         /// all stands and is drawn at the end of the last one at once. That step is known from the last script in FixedUpdate, so the execution
         /// order int.MaxValue is taken.
         /// </param>

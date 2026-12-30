@@ -9,7 +9,13 @@ namespace ThanhDV.CharacterMovement
     /// <see cref="MoveTo"/> from any script, or let it follow a <see cref="Source"/> that an animation moves. Nothing else
     /// may move the rigidbody while it is on its way.
     /// <para>Below another platform in the hierarchy it is mounted on the nearest one: it moves along with that.</para>
-    /// <para>Disabled it goes nowhere by itself, but stays solid and stays on its mount.</para>
+    /// <para>Disabled it goes nowhere by itself, but stays solid and stays on its mount. With its GameObject switched off it stays where it
+    /// was after its last tick and goes along with its mount. Switched on it starts from where its Transform is by then, at rest.</para>
+    /// <para>While it is on, it sets the center of mass and the inertia of its body, and gives back what was there afterwards.</para>
+    /// <para>Of several platforms in exactly the same place a character stands on one, and stays with it as long as that bears it. Which
+    /// one it comes down on is told by where they are, how they move in that tick and their shape. Only for those alike in all of that it is
+    /// the order in which they were created. Meshes that cannot be read, see Read/Write in their import settings, count as alike when
+    /// they have the same size and the same number of corners.</para>
     /// </summary>
     [DefaultExecutionOrder(-100)]
     [RequireComponent(typeof(Rigidbody))]
