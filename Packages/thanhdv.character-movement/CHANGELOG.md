@@ -1,7 +1,7 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.0.0-beta.1] - 2026-12-30
 Fixed
 - Characters that push each other through a door are not thrown back any more by those behind them, and those that are stuck there stand still until their way is free. While such a crowd still moves, one may take a step back now and then, up to about 5 cm in tests. A door too narrow for all that come at once can still hold them there.
 - A ceiling stops all of the rise after a jump off a lift, also what the lift has given, and one that slopes stops what leads into it. So does all else that is touched when leaving a platform, also a body, a sharp corner or another character, unless it goes along.

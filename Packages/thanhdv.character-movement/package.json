@@ -1,37 +1,36 @@
 {
-    "name": "thanhdv.character-movement",
-    "version": "0.1.0-beta.2",
-    "displayName": "Character Movement",
-    "description": "Kinematic character movement for 3D games: slopes, steps, moving platforms, contacts between characters, dashes and root motion, any up direction.",
-    "unity": "2022.3",
-    "keywords": [
-        "Character Movement",
-        "Character Controller",
-        "KCC"
-    ],
-    "author": {
-        "name": "ThanhDV",
-        "email": "vanthanh1998@gmail.com",
-        "url": "https://me.thanhdv.com/"
-    },
-    "dependencies": {
-        "com.unity.modules.physics": "1.0.0",
-        "com.unity.modules.terrainphysics": "1.0.0"
-    },
-    "repository": {
-        "type": "git",
-        "url": "git+https://github.com/ThanhDV143/CharacterMovement.git"
-    },
-    "samples": [
-        {
-            "displayName": "Getting Started",
-            "description": "A scene to walk around in: stairs, a slope, a lift, a turntable, a ferry and crates to push. With scripts to start from: walking, jumping, dashing, crouching, pushing rigidbodies, a camera that follows.",
-            "path": "Samples~/GettingStarted"
-        }
-    ],
-    "changelogUrl": "",
-    "license": "MIT",
-    "publishConfig": {
-        "registry": "https://upm.thanhdv.com/"
+  "name": "thanhdv.character-movement",
+  "version": "1.0.0-beta.1",
+  "displayName": "Character Movement",
+  "description": "Kinematic character movement for 3D games: slopes, steps, moving platforms, contacts between characters, dashes and root motion, any up direction.",
+  "unity": "2022.3",
+  "keywords": [
+    "CharacterMovement",
+    "Character Controller",
+    "Kinematic",
+    "KCC",
+    "Moving Platform",
+    "Root Motion"
+  ],
+  "author": {
+    "name": "ThanhDV",
+    "email": "vanthanh1998@gmail.com",
+    "url": "https://knowledge.thanhdv.com/"
+  },
+  "dependencies": {
+    "com.unity.modules.physics": "1.0.0",
+    "com.unity.modules.terrainphysics": "1.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ThanhDV143/CharacterMovement.git"
+  },
+  "samples": [
+    {
+      "displayName": "Getting Started",
+      "description": "A scene to walk around in: stairs, a slope, a lift, a turntable, a ferry and crates to push. With scripts to start from: walking, jumping, dashing, crouching, pushing rigidbodies, a camera that follows.",
+      "path": "Samples~/GettingStarted"
     }
+  ],
+  "license": "MIT"
 }
