@@ -26,9 +26,9 @@ public sealed class PushRigidbodies : MonoBehaviour
             bool isPushed = false;
 
             // Several parts of the same one do not make it stronger.
-            for (int j = 0; j < i; j++)
+            for (int j = 0; j < i && !isPushed; j++)
             {
-                isPushed |= GetBody(contacts[j]) == body;
+                isPushed = GetBody(contacts[j]) == body;
             }
 
             if (body == null || body.isKinematic || isPushed)

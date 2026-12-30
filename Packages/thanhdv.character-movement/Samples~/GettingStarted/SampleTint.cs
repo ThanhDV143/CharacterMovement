@@ -1,7 +1,7 @@
 using UnityEngine;
 using UnityEngine.Rendering;
 
-/// <summary>Colors the object with the default material of the project, so that the sample looks the same in every render pipeline.</summary>
+/// <summary>Gives the object the default material of the render pipeline in use, if there is one, and tints it.</summary>
 [ExecuteAlways, RequireComponent(typeof(Renderer))]
 public sealed class SampleTint : MonoBehaviour
 {

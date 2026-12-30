@@ -801,7 +801,6 @@ namespace ThanhDV.CharacterMovement
                         return true;
                     }
 
-                    isAnyMoved = true;
                     continue;
                 }
 
@@ -878,33 +877,26 @@ namespace ThanhDV.CharacterMovement
         internal static int ComparePlaces(CharacterMover a, Vector3 placeOfA, CharacterMover b, Vector3 placeOfB)
         {
             int order = GetPlace(placeOfA).CompareTo(GetPlace(placeOfB));
-            order = order == 0 ? Compare(placeOfA, placeOfB) : order;
+            order = order == 0 ? KinematicMotor.Compare(placeOfA, placeOfB) : order;
             return order == 0 ? CompareAll(a, b) : order;
         }
 
         /// <summary>For those at exactly the same place.</summary>
         private static int CompareAll(CharacterMover a, CharacterMover b)
         {
-            int order = Compare(a.Velocity, b.Velocity);
-            order = order == 0 ? Compare(a.MoveInput, b.MoveInput) : order;
-            order = order == 0 ? Compare(a.DesiredUp, b.DesiredUp) : order;
+            int order = KinematicMotor.Compare(a.Velocity, b.Velocity);
+            order = order == 0 ? KinematicMotor.Compare(a.MoveInput, b.MoveInput) : order;
+            order = order == 0 ? KinematicMotor.Compare(a.DesiredUp, b.DesiredUp) : order;
             order = order == 0 ? a.Motor.Radius.CompareTo(b.Motor.Radius) : order;
             order = order == 0 ? a.Motor.Height.CompareTo(b.Motor.Height) : order;
-            order = order == 0 ? Compare(a.Up, b.Up) : order;
-            order = order == 0 ? Compare(a.Rotation * Vector3.forward, b.Rotation * Vector3.forward) : order;
+            order = order == 0 ? KinematicMotor.Compare(a.Up, b.Up) : order;
+            order = order == 0 ? KinematicMotor.Compare(a.Rotation * Vector3.forward, b.Rotation * Vector3.forward) : order;
             order = order == 0 ? a.MoveSpeed.CompareTo(b.MoveSpeed) : order;
-            order = order == 0 ? Compare(a.Gravity, b.Gravity) : order;
+            order = order == 0 ? KinematicMotor.Compare(a.Gravity, b.Gravity) : order;
             order = order == 0 ? a.IsDriven.CompareTo(b.IsDriven) : order;
             order = order == 0 ? a.Frozen.CompareTo(b.Frozen) : order;
             order = order == 0 ? a.TieBreaker.CompareTo(b.TieBreaker) : order;
             return order == 0 ? a.Number.CompareTo(b.Number) : order;
-        }
-
-        private static int Compare(Vector3 a, Vector3 b)
-        {
-            int order = a.x.CompareTo(b.x);
-            order = order == 0 ? a.y.CompareTo(b.y) : order;
-            return order == 0 ? a.z.CompareTo(b.z) : order;
         }
 
         /// <summary>Along a direction in which those in a row or in a grid have different places.</summary>

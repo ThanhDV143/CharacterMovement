@@ -1154,9 +1154,8 @@ namespace ThanhDV.CharacterMovement.Tests
             var firstResult = (mover.Position, mover.LastResult.Landed, mover.LastResult.LandingSpeed);
             var firstOwner = first == ColliderOf(a) ? a : b;
             firstOwner.MoveTo(Vector3.right * 0.12f, Quaternion.identity);
-            float x = mover.Position.x;
             Step();
-            float firstDx = mover.Position.x - x;
+            Vector3 firstEnd = mover.Position;
 
             a.RestoreState(sa);
             b.RestoreState(sb);
@@ -1165,11 +1164,10 @@ namespace ThanhDV.CharacterMovement.Tests
             var restoredResult = (mover.Position, mover.LastResult.Landed, mover.LastResult.LandingSpeed);
             bool sameOwner = first == mover.Support;
             firstOwner.MoveTo(Vector3.right * 0.12f, Quaternion.identity);
-            x = mover.Position.x;
             Step();
-            float restoredDx = mover.Position.x - x;
             Assert.AreEqual(firstResult, restoredResult, "same tick result");
             Assert.IsTrue(sameOwner, "same support after replay in the same physics scene");
+            Assert.IsTrue(firstEnd.Equals(mover.Position), "taken along the same way in the next tick");
         }
 
         [TestCase(false)]

@@ -283,7 +283,6 @@ namespace ThanhDV.CharacterMovement.Tests.Game
                     id = BeginPhase(mover, Led());
                 }
 
-                Quaternion before = turn;
                 float time = tick * Time.fixedDeltaTime;
                 turn = Quaternion.Euler(0f, way == "turns" ? 90f * time : 0f, 0f);
                 to = way switch { "goes" => new Vector3(3f, 0f, 4f) * time, "rises" => Vector3.up * time, _ => Vector3.zero };

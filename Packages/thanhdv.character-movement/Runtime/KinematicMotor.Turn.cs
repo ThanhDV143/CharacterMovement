@@ -62,15 +62,10 @@ namespace ThanhDV.CharacterMovement
 
         /// <summary>
         /// On the ground about the center of the round bottom, which stays where it is. Otherwise about the center of the capsule.
-        /// Where one does not fit, the other one is tried.
+        /// Where one does not fit, the other one is tried. Ask <see cref="IsOtherUp"/> before.
         /// </summary>
         internal TurnResult Turn(Vector3 up, bool isGrounded)
         {
-            if (!IsOtherUp(up))
-            {
-                return TurnResult.Unchanged;
-            }
-
             up = up.normalized;
             Vector3 axis = Spines.GetTurnAxis(Up, up, out float angle);
             turnQueries = 0;

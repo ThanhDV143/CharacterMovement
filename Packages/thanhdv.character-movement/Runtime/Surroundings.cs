@@ -282,15 +282,10 @@ namespace ThanhDV.CharacterMovement
             areaCount = colliderCount = 0;
         }
 
-        /// <summary>All that is within these bounds, and more than that. No characters. Null when it is better to look there alone.</summary>
+        /// <summary>All that is within these bounds, and more than that. No characters. Null when it is better to look there alone. Only between <see cref="Begin"/> and <see cref="End"/>.</summary>
         /// <param name="around">How much farther it reaches at least when it is made for them.</param>
         public static Area Find(PhysicsScene world, int mask, in Bounds bounds, float around)
         {
-            if (movers == null)
-            {
-                return null;
-            }
-
             for (int i = 0; i < areaCount; i++)
             {
                 Area known = Areas[i];

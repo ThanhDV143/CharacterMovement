@@ -1,6 +1,6 @@
 using UnityEngine;
 
-/// <summary>Looks at the character from behind and above.</summary>
+/// <summary>Looks at the character from always the same side, above it. It does not turn with it.</summary>
 public sealed class SampleCamera : MonoBehaviour
 {
     [SerializeField] private Transform target;

@@ -431,7 +431,7 @@ namespace ThanhDV.CharacterMovement
             bool caught = FindComingBy(request, deltaTime, false) ? !TryMoveAmongPlatforms(request, deltaTime) : !TryMoveAlong(request, deltaTime);
             bool crushed = !Depenetrate(Vector3.zero) || caught;
             PlaceContacts();
-            bool supported = FindGround(out Contact ground, out Vector3 supportNormal);
+            bool supported = FindGround(out _, out Vector3 supportNormal);
             StandsOn = bearer;
 
             if (KeepsGround && supported && !IsLeavingGround(resolvedVelocity, supportNormal))
@@ -1944,13 +1944,13 @@ namespace ThanhDV.CharacterMovement
                     Position -= Up * blocker.Distance;
                     blocker.Distance = 0f;
 
-                    if (TrySettle(blocker, out Vector3 landed, out snapNormal, out Vector3 bankNormal, out _))
+                    if (TrySettle(blocker, out Vector3 landed, out snapNormal, out _))
                     {
                         Position = landed;
                         settled += landed - before;
                         groundNormal = snapNormal;
                         AddContact(blocker);
-                        intentBlocked |= IsInTheWayOfIntent(FlattenObstruction(bankNormal));
+                        intentBlocked |= IsInTheWayOfIntent(FlattenObstruction(blocker.Normal));
                         ApplyGroundContact();
                     }
                     else
@@ -3047,20 +3047,19 @@ namespace ThanhDV.CharacterMovement
             };
         }
 
-        /// <summary>Slides down along the steep faces in the way, as gravity would, to reach walkable ground within that drop.</summary>
-        private bool TryDescendAlongObstructions(float maxDrop, in Contact initialBlocker, out Vector3 landed, out Vector3 normal, out Vector3 firstBank, out Collider support)
+        /// <summary>Slides down along the steep faces in the way, as gravity would, to reach walkable ground that is no lower than what counts as touching.</summary>
+        private bool TryDescendAlongObstructions(in Contact initialBlocker, out Vector3 landed, out Vector3 normal, out Collider support)
         {
             support = null;
             landed = Position;
             normal = Up;
             Vector3 candidate = Position - Up * initialBlocker.Distance;
             float startHeight = Vector3.Dot(Position, Up);
-            firstBank = initialBlocker.Normal;
             snapPlanes[0] = initialBlocker.Normal;
 
             for (int count = 1; TryGetDescentDirection(count, out Vector3 direction);)
             {
-                float remainingDrop = maxDrop - (startHeight - Vector3.Dot(candidate, Up));
+                float remainingDrop = GroundTolerance - (startHeight - Vector3.Dot(candidate, Up));
 
                 if (remainingDrop <= MinMove
                     || !FindContactWithSkin(candidate, direction, remainingDrop / -Vector3.Dot(direction, Up), 40f * Skin, out Contact contact))
@@ -3070,7 +3069,7 @@ namespace ThanhDV.CharacterMovement
 
                 candidate += direction * contact.Distance;
 
-                if (startHeight - Vector3.Dot(candidate, Up) > maxDrop + ContactMargin)
+                if (startHeight - Vector3.Dot(candidate, Up) > GroundTolerance + ContactMargin)
                 {
                     return false;
                 }
@@ -3089,7 +3088,7 @@ namespace ThanhDV.CharacterMovement
                 {
                     Vector3 settled = candidate - Up * beside.Distance;
 
-                    if (startHeight - Vector3.Dot(settled, Up) <= maxDrop + ContactMargin)
+                    if (startHeight - Vector3.Dot(settled, Up) <= GroundTolerance + ContactMargin)
                     {
                         landed = settled;
                         normal = besideNormal;
@@ -3694,7 +3693,7 @@ namespace ThanhDV.CharacterMovement
             if (!supported)
             {
                 contact = default;
-                supported = TrySettle(blocker, out _, out normal, out _, out contact.Collider);
+                supported = TrySettle(blocker, out _, out normal, out contact.Collider);
                 contact.Normal = normal;
             }
 
@@ -3835,11 +3834,10 @@ namespace ThanhDV.CharacterMovement
         /// A steep face may hold the capsule up a little. That counts as standing only where it can slide down to the ground, and
         /// then the snap takes it there at once. So the way must not lead far aside: that has to stay invisible.
         /// </summary>
-        private bool TrySettle(in Contact blocker, out Vector3 landed, out Vector3 normal, out Vector3 bankNormal, out Collider support)
+        private bool TrySettle(in Contact blocker, out Vector3 landed, out Vector3 normal, out Collider support)
         {
             landed = Position;
             normal = Up;
-            bankNormal = Vector3.zero;
             support = null;
 
             if (blocker.Collider == null || !IsSteepBank(blocker.Normal))
@@ -3847,20 +3845,19 @@ namespace ThanhDV.CharacterMovement
                 return false;
             }
 
-            return (TryDescendAlongObstructions(GroundTolerance, blocker, out landed, out normal, out bankNormal, out support)
+            return (TryDescendAlongObstructions(blocker, out landed, out normal, out support)
                     && Vector3.ProjectOnPlane(landed - Position, Up).sqrMagnitude <= GroundTolerance * GroundTolerance)
-                || TryPressDown(blocker, out landed, out normal, out bankNormal, out support);
+                || TryPressDown(out landed, out normal, out support);
         }
 
         /// <summary>
         /// Straight down, where only the skin rests on the steep faces: between several of them, or where the way along them leads
         /// too far aside. They may take up some of the skin, as long as the bare capsule stays free of them.
         /// </summary>
-        private bool TryPressDown(in Contact blocker, out Vector3 landed, out Vector3 normal, out Vector3 bankNormal, out Collider support)
+        private bool TryPressDown(out Vector3 landed, out Vector3 normal, out Collider support)
         {
             landed = Position;
             normal = Up;
-            bankNormal = blocker.Normal;
             support = null;
             Vector3 center = Position - capOffset;
             float reach = Radius + Skin;

@@ -1,6 +1,5 @@
 using System;
 using System.Linq;
-using System.Collections;
 using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
@@ -95,6 +94,9 @@ namespace ThanhDV.CharacterMovement.Tests
 
         /// <summary>What a platform has given it so far.</summary>
         private static Vector3 GetGiven(CharacterMover mover) => mover.CaptureState().Simulation.GivenVelocity;
+
+        /// <summary>What it still has of a platform beyond that of the ground below.</summary>
+        private static Vector3 GetSlide(in CharacterState state) => state.Simulation.GivenVelocity - state.Simulation.GroundVelocity;
 
         /// <summary>Nothing leads it on any more: what it had been given is braked like anything that slides on the ground, and never leads back.</summary>
         private void AssertSlidesOut(ref Vector3 given, Vector3 now, string label)
@@ -1298,7 +1300,7 @@ namespace ThanhDV.CharacterMovement.Tests
         [Test]
         public void SlowerCrate_LeavesNoMoreThanItsOwnSpeed([Values(0f, 1f, 3f)] float speedOfCrate, [Values(0.015f, 0.06f)] float gap)
         {
-            (MovingPlatform train, CharacterMover mover, BoxCollider crate) = CreateTrainWithCrate(gap, 0f, 6f, speedOfCrate);
+            (_, CharacterMover mover, BoxCollider crate) = CreateTrainWithCrate(gap, 0f, 6f, speedOfCrate);
             mover.Jump();
             Step();
             Assert.IsTrue(TryGetNormal(mover, crate, out _), "setup");
@@ -3469,8 +3471,8 @@ namespace ThanhDV.CharacterMovement.Tests
             for (int i = 0; i < 8; i++)
             {
                 Step();
-                float rise = Vector3.Dot(mover.CaptureState().Slip(), mover.Up);
-                Assert.AreEqual(0f, rise, 0.005f, $"{i} {mover.CaptureState().Slip()}");
+                float rise = Vector3.Dot(GetSlide(mover.CaptureState()), mover.Up);
+                Assert.AreEqual(0f, rise, 0.005f, $"{i} {GetSlide(mover.CaptureState())}");
             }
         }
 
@@ -3612,7 +3614,7 @@ namespace ThanhDV.CharacterMovement.Tests
 
                 for (int i = from; i < Ticks; i++)
                 {
-                    Assert.IsTrue(states[i].Slip().Equals(mover.CaptureState().Slip()), $"{from} {i}");
+                    Assert.IsTrue(GetSlide(states[i]).Equals(GetSlide(mover.CaptureState())), $"{from} {i}");
                     Go(i);
                 }
 
@@ -3636,7 +3638,7 @@ namespace ThanhDV.CharacterMovement.Tests
             place = Vector3.zero;
             move = () => deck.MoveTo(place += Vector3.right * (speed() * deltaTime), Quaternion.identity);
             StepUntil(() => mover.LastResult.Landed);
-            Assert.AreEqual(speed(), mover.CaptureState().Slip().magnitude, 0.005f, "setup");
+            Assert.AreEqual(speed(), GetSlide(mover.CaptureState()).magnitude, 0.005f, "setup");
             return mover;
         }
 
@@ -3966,7 +3968,6 @@ namespace ThanhDV.CharacterMovement.Tests
             CharacterMover[] both = { CreateMover(Vector3.up * 0.5f), CreateMover(aside + Vector3.up * 0.5f) };
             Vector3 place = Vector3.zero;
             float speed = 6f;
-            int id = 0;
             move = () =>
             {
                 if (speed > 0f)
@@ -3992,7 +3993,7 @@ namespace ThanhDV.CharacterMovement.Tests
                 float time = (dash == "canceled" ? 20 : length) * deltaTime;
                 Vector3 direction = dash == "slantwise" ? new Vector3(1f, 0f, 1f).normalized : Vector3.forward;
                 VelocityPhase phase = dash == "by displacement" ? VelocityPhase.ByDisplacement(GravityMode.Apply, time, EntryVelocity.Keep) : new(direction, 4f, time, 0f, canceledBy: ~0u);
-                Assert.IsTrue(it.TryBeginPhase(phase, 1, out id), "setup");
+                Assert.IsTrue(it.TryBeginPhase(phase, 1, out _), "setup");
             }
 
             Step(length);
@@ -4759,7 +4760,7 @@ namespace ThanhDV.CharacterMovement.Tests
             {
                 mover.Teleport(mover.Position + new Vector3(0.1f, 0.3f, 0f));
                 StepUntil(() => mover.LastResult.Landed);
-                Assert.AreNotEqual(Vector3.zero, mover.CaptureState().Slip(), "setup");
+                Assert.AreNotEqual(Vector3.zero, GetSlide(mover.CaptureState()), "setup");
             }
 
             (CharacterState, CharacterState, PlatformState) before = (mover.CaptureState(), other.CaptureState(), deck.CaptureState());
@@ -5024,6 +5025,4 @@ namespace ThanhDV.CharacterMovement.Tests
             Assert.Greater(slow, 0, "setup: it never rose so slowly that the ground still held it");
         }
     }
-
-    internal static class OldNames { public static Vector3 Slip(this CharacterState state) => state.Simulation.GivenVelocity - state.Simulation.GroundVelocity; }
 }

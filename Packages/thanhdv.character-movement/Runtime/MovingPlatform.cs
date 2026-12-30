@@ -30,8 +30,8 @@ namespace ThanhDV.CharacterMovement
         // One path for every power of two. Only filled and used within the move of one character.
         private static readonly Vector3[][] Paths = { new Vector3[1], new Vector3[2], new Vector3[4], new Vector3[8], new Vector3[16], new Vector3[32], new Vector3[64] };
         private static readonly List<MovingPlatform> Teleported = new(64);
-        /// <summary>With room for more parts than a platform has, as some may be switched on only later.</summary>
-        private static readonly List<Collider> Solid = new(4096);
+        /// <summary>For one search at a time. With room for more parts than a platform has, as some may be switched on only later.</summary>
+        private static readonly List<Collider> Found = new(4096);
         private static readonly List<Rigidbody> Below = new(64);
         private static readonly List<Pose> PlacesBelow = new(64);
         private static bool isAnyMoved;
@@ -908,7 +908,6 @@ namespace ThanhDV.CharacterMovement
             }
         }
 
-        private static readonly List<Collider> Found = new(4096);
         private static readonly HashSet<Transform> Nodes = new(4096);
 
         /// <summary>All that is below it, also what belongs to others that are mounted on it.</summary>
@@ -1225,8 +1224,6 @@ namespace ThanhDV.CharacterMovement
         }
 
         private static readonly List<Rigidbody> Bodies = new(64);
-        // As large as the one for all that is solid: many parts may be switched on at once.
-        private static readonly List<Collider> Parts = new(4096);
         private bool isTreeLost;
         private bool isTreeShaped;
         private bool isShaping;
@@ -1239,7 +1236,7 @@ namespace ThanhDV.CharacterMovement
         {
             MovingPlatform lowest = this;
 
-            while (lowest.transform.parent != null && lowest.transform.parent.GetComponentInParent<MovingPlatform>(true) is { } below && below != null)
+            while (GetMountOf(lowest.transform) is { } below && below != null)
             {
                 lowest = below;
             }
@@ -1269,9 +1266,9 @@ namespace ThanhDV.CharacterMovement
                 }
             }
 
-            GetComponentsInChildren(Parts);
+            GetComponentsInChildren(Found);
 
-            foreach (Collider part in Parts)
+            foreach (Collider part in Found)
             {
                 Rigidbody whole = part.attachedRigidbody;
 
@@ -1312,7 +1309,7 @@ namespace ThanhDV.CharacterMovement
             isShapeWritten = true;
 
             // From the lowest one upwards: where one stands is worked out from where its mount does.
-            MovingPlatform below = transform.parent == null ? null : transform.parent.GetComponentInParent<MovingPlatform>(true);
+            MovingPlatform below = GetMountOf(transform);
 
             if (below != null)
             {
@@ -1624,9 +1621,9 @@ namespace ThanhDV.CharacterMovement
         private float GetExtent()
         {
             float farthest = 0f;
-            GetComponentsInChildren(Solid);
+            GetComponentsInChildren(Found);
 
-            foreach (Collider solid in Solid)
+            foreach (Collider solid in Found)
             {
                 // A disabled one has its bounds at the origin.
                 if (!solid.enabled)

@@ -232,9 +232,6 @@ namespace ThanhDV.CharacterMovement
         /// <summary>The ground that was there in this tick before it moved, or null. It may have jumped off that since.</summary>
         internal Collider GroundBefore => groundBefore;
 
-        /// <summary>The same for who has stood before as well: what it stands on may have been exchanged since the last tick.</summary>
-        internal Collider GroundAtStart { get; private set; }
-
         /// <summary>
         /// It stood when the last tick was over, but in this one there was nothing below it any more, even before it moved. Or it is pushed
         /// down, and that is not what bears it now, or not where it was: then it comes down on something.
@@ -725,8 +722,7 @@ namespace ThanhDV.CharacterMovement
             HasLostGround = !isInTheAir && (!supported || (isPushedDown && (!isSame || IsGroundElsewhere)));
             motor.StandsOn = found;
             bool isOffGround = !IsGrounded || HasLostGround;
-            GroundAtStart = grounded ? found : null;
-            groundBefore = isInTheAir || HasLostGround ? GroundAtStart : null;
+            groundBefore = grounded && (isInTheAir || HasLostGround) ? found : null;
             fallGain = 0f;
 
             if (grounded)

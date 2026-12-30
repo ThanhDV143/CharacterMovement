@@ -19,7 +19,7 @@ namespace ThanhDV.CharacterMovement
         private static readonly List<CharacterMover> Movers = new();
         private static readonly List<PhysicsScene> Worlds = new();
 
-        /// <summary>Those that take part in this tick. What scripts add or remove meanwhile counts from the next one on.</summary>
+        /// <summary>Those that take part in this tick. What scripts add meanwhile counts from the next one on, what they remove at once.</summary>
         private static readonly List<CharacterMover> Moving = new();
         private static readonly HashSet<Rigidbody> Bodies = new();
         private static readonly HashSet<int> Capsules = new();
@@ -36,7 +36,7 @@ namespace ThanhDV.CharacterMovement
         /// </summary>
         public static bool AutoSimulate { get; set; } = true;
 
-        /// <summary>Characters move, or the rules between them are asked. Nothing may change them then.</summary>
+        /// <summary>Characters move, or the rules between them are asked. What calls <see cref="ThrowIfBusy"/> is not allowed then.</summary>
         internal static bool IsBusy { get; set; }
 
         /// <summary>When entering play mode does not load the scripts again, what a game has set would stay.</summary>
@@ -129,8 +129,6 @@ namespace ThanhDV.CharacterMovement
             CharacterTurns.MakeRoom(count);
             CharacterContacts.MakeRoom(count);
         }
-
-        internal static List<MovingPlatform> AllPlatforms => Platforms;
 
         internal static void Remove(MovingPlatform platform)
         {

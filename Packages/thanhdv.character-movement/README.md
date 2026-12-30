@@ -54,7 +54,7 @@ public sealed class Player : MonoBehaviour
 }
 ```
 
-With the **Input System**, which new projects in Unity 6 use, read the input like this instead:
+With the **Input System**, which new projects in Unity 6 use, add `using UnityEngine.InputSystem;` and read the input like this instead. It needs the actions `Move` (a `Vector2`) and `Jump` (a button) among the project-wide actions. Projects made from the templates of Unity 6 have them, in others add them in **Project Settings > Input System Package**:
 
 ```csharp
 Vector2 stick = InputSystem.actions["Move"].ReadValue<Vector2>();
@@ -74,7 +74,7 @@ if (InputSystem.actions["Jump"].WasPressedThisFrame())
 ### Read what happened
 `Velocity`, `IsGrounded`, `LastResult` (`Jumped`, `Landed`, `Crushed`, `Wedged`, ...) and `Contacts` tell about the last tick.
 
-Characters move once per `FixedUpdate`, after the `FixedUpdate` of all other scripts. So what a script sets there counts at once, and what it reads there is from the tick before. Read what lasts for one tick only, like `Jumped` and `Landed`, in `FixedUpdate`: there may be several ticks between two frames.
+Characters move once per `FixedUpdate`, late in it: after all scripts whose execution order is below 500, as it is unless you change it. So what a script sets there counts at once, and what it reads there is from the tick before. Read what lasts for one tick only, like `Jumped` and `Landed`, in `FixedUpdate`: there may be several ticks between two frames.
 
 ### Moving platforms
 Add **Moving Platform** to a platform with a collider, then move it once per tick:
@@ -104,7 +104,7 @@ A platform or a character whose object is switched off is an object like any oth
 
 Colliders and children of a platform may be changed at any time. Two changes show nowhere: a collider that is switched off and on again before the next tick, and a mesh that is changed in place. Call `RefreshColliders` after those, otherwise ticks that are played again may differ in the last digits.
 
-After ticks that are not drawn, the Transforms of platforms may stand elsewhere until the next drawn tick. So do not place anything by them there. Nor move a platform or a character that is on by its Transform there: use `MoveTo` or `Teleport`, because Unity 2022 and Unity 6 take such a move over at different times. While a platform is on, it sets the center of mass and the inertia of its body, and gives back what was there when it is switched off. The same goes for characters.
+After ticks that are not drawn, the Transforms of platforms may stand elsewhere until the next drawn tick. So do not place anything by them there. Nor move a platform or a character that is on by its Transform there: use `Teleport` or `MoveTo` (of a character only while it `IsDriven`), because Unity 2022 and Unity 6 take such a move over at different times. While a platform is on, it sets the center of mass and the inertia of its body, and gives back what was there when it is switched off. The same goes for characters.
 
 ### Characters that meet
 They block each other unless a rule says otherwise:
@@ -128,7 +128,7 @@ bool hasRoom = mover.TrySetHeight(1.2f);
 mover.AddImpulse(Vector3.up * 8f);
 ```
 
-Who jumps or walks off a moving platform goes on with its speed, and lands on it where it jumped. To switch that off, clear **Keep Platform Velocity** in the Inspector.
+Who jumps or walks off a moving platform goes on with its speed. So a jump straight up lands where it began, as long as the platform goes straight on at the same speed. To switch that off, clear **Keep Platform Velocity** in the Inspector.
 
 The same goes when the platform is gone under the character: switched off, destroyed, or let through, for example with `Physics.IgnoreCollision`.
 
@@ -152,7 +152,9 @@ A character that is moved to another scene goes on there, also when that has phy
 ### Play again
 `CaptureState` and `RestoreState` save a character and put it back. The same ticks then give exactly the same result, when all of this is the same as well: the build, the Unity version and the kind of device, the state of the world, input and tick length, the answers of `ContactRule`, and how often physics steps and frames are drawn in between.
 
-A tick that the game plays itself with `MovementRunner.Step` in `FixedUpdate` leaves the last move to the physics step that follows, so that it is drawn sliding. In a physics scene that the game steps itself, that step may have been made already, for example within its `OnTriggerEnter`: pass `isLast: false` there, then the bodies are in place at once and the next drawn tick draws them.
+When you play several ticks in a row, pass `isLast: false` to `MovementRunner.Step` for all but the last one: the bodies are in place at once, and a later tick draws them. The last one, played in fixed time before the physics step, leaves its move to that step, so that it is drawn sliding. Outside of fixed time, or after the physics step that Unity makes, it puts and draws everything in place at once.
+
+In a physics scene that the game steps itself, `Step` cannot know whether that is done already. In fixed time, also after `WaitForFixedUpdate`, it takes the physics step to be still ahead. When it is not, for example within the `OnTriggerEnter` that comes from it, pass `isLast: false`.
 
 One thing is left out: a platform with a Rigidbody of the game somewhere below it in the hierarchy may come out different in the last digits. Keep such a body out of that hierarchy. A part with a **Moving Platform** of its own is fine.
 
@@ -184,3 +186,6 @@ A character stands on one platform, also when others lie in exactly the same pla
 
 ## Changelog
 See [CHANGELOG.md](CHANGELOG.md).
+
+## License
+MIT, see [LICENSE.md](LICENSE.md).

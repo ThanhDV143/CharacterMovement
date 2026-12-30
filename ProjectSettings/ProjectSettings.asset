@@ -254,7 +254,7 @@ PlayerSettings:
   shaderPrecisionModel: 0
   clonedFromGUID: 10ad67313f4034357812315f3c407484
   templatePackageId: com.unity.template.2d@7.0.4
-  templateDefaultScene: Assets/Scenes/SampleScene.unity
+  templateDefaultScene: 
   useCustomMainManifest: 0
   useCustomLauncherManifest: 0
   useCustomMainGradleTemplate: 0
@@ -792,25 +792,7 @@ PlayerSettings:
   webGLMemoryGeometricGrowthStep: 0.2
   webGLMemoryGeometricGrowthCap: 96
   webGLPowerPreference: 2
-  scriptingDefineSymbols:
-    Android: BUGCATCHER_ENABLED
-    EmbeddedLinux: BUGCATCHER_ENABLED
-    GameCoreScarlett: BUGCATCHER_ENABLED
-    GameCoreXboxOne: BUGCATCHER_ENABLED
-    LinuxHeadlessSimulation: BUGCATCHER_ENABLED
-    Nintendo Switch: BUGCATCHER_ENABLED
-    PS4: BUGCATCHER_ENABLED
-    PS5: BUGCATCHER_ENABLED
-    QNX: BUGCATCHER_ENABLED
-    Server: BUGCATCHER_ENABLED
-    Stadia: BUGCATCHER_ENABLED
-    Standalone: BUGCATCHER_ENABLED
-    VisionOS: BUGCATCHER_ENABLED
-    WebGL: BUGCATCHER_ENABLED
-    Windows Store Apps: BUGCATCHER_ENABLED
-    XboxOne: BUGCATCHER_ENABLED
-    iPhone: BUGCATCHER_ENABLED
-    tvOS: BUGCATCHER_ENABLED
+  scriptingDefineSymbols: {}
   additionalCompilerArguments: {}
   platformArchitecture: {}
   scriptingBackend: {}

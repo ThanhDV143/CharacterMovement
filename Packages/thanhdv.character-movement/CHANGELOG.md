@@ -45,7 +45,6 @@ Fixed
 Added
 - `CharacterMover.OwnVelocity`: what the character does by itself, for its animation. `Velocity` is as seen from the platform below.
 - `CharacterMover.TieBreaker`: tells apart two characters at exactly the same place that are alike in all else, for games that create them again in another order.
-
 - `MovingPlatform.SetParent`: gets another parent and stays where it really is, with who stands on it.
 - `MovingPlatform.Position` and `Rotation`: where it is after the last tick, wherever it is drawn.
 - `MovingPlatform.RefreshColliders`, after changes of a collider that nothing shows.
